@@ -1,7 +1,7 @@
 <?php
 // Endpoint JSON untuk halaman pemain (dipanggil Alpine.js).
 //   GET  api.php?action=state                        -> saldo, pertanyaan, taruhan saya
-//   POST api.php?action=bet  {question_id, option_id, amount}  (header X-CSRF-Token)
+//   POST api.php?action=bet  {question_id, option_id}  (header X-CSRF-Token)
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/bet_lib.php';
 
@@ -32,13 +32,9 @@ try {
         if (!is_array($in)) {
             $in = $_POST;
         }
-        $bet_id = place_bet(
-            $me['id'],
-            (int) ($in['question_id'] ?? 0),
-            (int) ($in['option_id'] ?? 0),
-            $in['amount'] ?? null
-        );
-        json_out(['ok' => true, 'bet_id' => $bet_id, 'message' => 'Tebakan berhasil dipasang.'] + player_state($me));
+        $r = place_bet($me['id'], (int) ($in['question_id'] ?? 0), (int) ($in['option_id'] ?? 0));
+        $msg = $r['changed'] ? 'Pilihan diganti.' : 'Tebakan berhasil dipasang.';
+        json_out(['ok' => true, 'bet_id' => $r['bet_id'], 'message' => $msg] + player_state($me));
     }
 
     json_out(['ok' => false, 'error' => 'Permintaan tidak dikenal.'], 404);

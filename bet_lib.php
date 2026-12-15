@@ -4,27 +4,17 @@
 require_once __DIR__ . '/db.php';
 
 /**
- * Pasang taruhan. Mengembalikan id taruhan, atau melempar AppError.
- * Semua pengecekan (bagian 7 SPEC) dilakukan DI DALAM transaction yang sama dengan insert,
- * supaya klik ganda / request bersamaan tidak bisa membuat saldo minus.
+ * Pilih jawaban (sistem tiket sama rata).
+ * - Tiket = "poin per tebakan" pertanyaan itu (kolom min_bet), dipotong SEKALI.
+ * - Satu pemain hanya satu tebakan per pertanyaan; boleh ganti pilihan gratis sampai waktu tutup.
+ * - Skor boleh minus, jadi tidak ada cek saldo.
+ * Semua pengecekan di dalam BEGIN IMMEDIATE, supaya klik ganda tidak memotong tiket dua kali.
  *
- * @param mixed $amount_raw nilai mentah dari request (int atau string angka)
+ * @return array{bet_id:int, changed:bool} changed = true kalau ini ganti pilihan
  */
-function place_bet(int $player_id, int $question_id, int $option_id, $amount_raw): int
+function place_bet(int $player_id, int $question_id, int $option_id): array
 {
-    // Nominal: wajib bilangan bulat positif (tolak desimal, minus, "1e3", dsb.)
-    if (is_int($amount_raw)) {
-        $amount = $amount_raw;
-    } elseif (is_string($amount_raw) && preg_match('/^\d{1,12}$/', trim($amount_raw))) {
-        $amount = (int) trim($amount_raw);
-    } else {
-        throw new AppError('Nominal harus bilangan bulat.');
-    }
-    if ($amount <= 0) {
-        throw new AppError('Nominal harus lebih dari 0.');
-    }
-
-    return db_tx_immediate(function (PDO $pdo) use ($player_id, $question_id, $option_id, $amount) {
+    return db_tx_immediate(function (PDO $pdo) use ($player_id, $question_id, $option_id) {
         $stmt = $pdo->prepare('SELECT * FROM questions WHERE id = ?');
         $stmt->execute([$question_id]);
         $q = $stmt->fetch();
@@ -44,19 +34,23 @@ function place_bet(int $player_id, int $question_id, int $option_id, $amount_raw
             throw new AppError('Pilihan tidak valid untuk pertanyaan ini.');
         }
 
-        if ($amount < (int) $q['min_bet']) {
-            throw new AppError('Minimal tebakan ' . fmt_points((int) $q['min_bet']) . ' poin.');
-        }
-        $balance = get_balance($player_id, $pdo);
-        if ($amount > $balance) {
-            throw new AppError('Saldo tidak cukup. Saldo kamu ' . fmt_points($balance) . ' poin.');
+        // Sudah pernah menebak? -> ganti pilihan saja, tiket tidak dipotong lagi.
+        $stmt = $pdo->prepare('SELECT id, option_id FROM bets WHERE player_id = ? AND question_id = ? ORDER BY id LIMIT 1');
+        $stmt->execute([$player_id, $question_id]);
+        if ($old = $stmt->fetch()) {
+            if ((int) $old['option_id'] === $option_id) {
+                throw new AppError('Itu sudah pilihanmu.');
+            }
+            $pdo->prepare('UPDATE bets SET option_id = ? WHERE id = ?')->execute([$option_id, $old['id']]);
+            return ['bet_id' => (int) $old['id'], 'changed' => true];
         }
 
+        $ticket = (int) $q['min_bet'];
         $pdo->prepare('INSERT INTO bets (player_id, question_id, option_id, amount, created_at) VALUES (?, ?, ?, ?, ?)')
-            ->execute([$player_id, $question_id, $option_id, $amount, now()]);
+            ->execute([$player_id, $question_id, $option_id, $ticket, now()]);
         $bet_id = (int) $pdo->lastInsertId();
-        add_transaction($pdo, $player_id, -$amount, 'bet', null, $bet_id, $question_id, null);
-        return $bet_id;
+        add_transaction($pdo, $player_id, -$ticket, 'bet', null, $bet_id, $question_id, null);
+        return ['bet_id' => $bet_id, 'changed' => false];
     });
 }
 
@@ -78,6 +72,7 @@ function player_questions(int $player_id): array
     $stmt = $pdo->prepare(
         "SELECT o.id, o.question_id, o.label, o.is_winner,
                 COALESCE(SUM(b.amount), 0) AS stake,
+                COUNT(b.id) AS pickers,
                 COALESCE(SUM(CASE WHEN b.player_id = ? THEN b.amount END), 0) AS my_stake
          FROM options o
          JOIN questions q ON q.id = o.question_id AND q.status <> 'draft'
@@ -92,6 +87,7 @@ function player_questions(int $player_id): array
             'id'        => (int) $o['id'],
             'label'     => $o['label'],
             'stake'     => (int) $o['stake'],
+            'pickers'   => (int) $o['pickers'],
             'my_stake'  => (int) $o['my_stake'],
             'is_winner' => (int) $o['is_winner'] === 1,
         ];
@@ -114,7 +110,7 @@ function player_questions(int $player_id): array
             'phase'        => $phase,
             'closes_at'    => fmt_datetime($q['closes_at']),
             'closes_ts'    => strtotime($q['closes_at']),
-            'min_bet'      => (int) $q['min_bet'],
+            'ticket'       => (int) $q['min_bet'], // poin per tebakan
             'total_pool'   => (int) $q['total_pool'],
             'options'      => $by_q[$q['id']] ?? [],
         ];
@@ -166,6 +162,12 @@ function my_bets(int $player_id): array
             'created_at'     => fmt_datetime($b['created_at']),
             'status'         => $status,
             'payout'         => $payout,
+            // Hasil bersih untuk skor: menang = bayaran - tiket, kalah/menunggu = -tiket, dikembalikan = 0
+            'net'            => match ($status) {
+                'menang'       => $payout - (int) $b['amount'],
+                'dikembalikan' => 0,
+                default        => -(int) $b['amount'],
+            },
         ];
     }
     return $out;
@@ -187,8 +189,8 @@ function player_state(array $me): array
 }
 
 /**
- * Leaderboard: pemain biasa (admin tidak ikut), urut saldo terbesar.
- * Peringkat sama untuk saldo sama (1, 2, 2, 4).
+ * Leaderboard: pemain biasa (admin tidak ikut), urut skor terbesar (boleh minus).
+ * Peringkat sama untuk skor sama (1, 2, 2, 4).
  */
 function leaderboard(): array
 {
@@ -226,7 +228,7 @@ function point_history(int $player_id): array
          ORDER BY t.id'
     );
     $stmt->execute([$player_id]);
-    $labels = ['initial' => 'Saldo awal', 'bet' => 'Tebakan', 'payout' => 'Menang', 'refund' => 'Dikembalikan',
+    $labels = ['initial' => 'Poin awal', 'bet' => 'Tebakan', 'payout' => 'Menang', 'refund' => 'Dikembalikan',
                'bonus' => 'Bonus', 'adjustment' => 'Koreksi'];
     $running = 0;
     $out = [];

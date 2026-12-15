@@ -41,7 +41,7 @@ function valid_datetime(string $value): string
 
 // ================================================================ Pemain
 
-/** Tambah pemain + transaksi saldo awal 100.000 dalam satu DB transaction. */
+/** Tambah pemain. Skor awal = INITIAL_POINTS (default 0 -> tanpa transaksi awal). */
 function create_player(string $name, string $pin, ?int $admin_id = null): int
 {
     $name = valid_name($name, 'Nama pemain');
@@ -53,7 +53,9 @@ function create_player(string $name, string $pin, ?int $admin_id = null): int
         $pdo->prepare('INSERT INTO players (name, pin_hash, is_admin, created_at) VALUES (?, ?, 0, ?)')
             ->execute([$name, password_hash($pin, PASSWORD_DEFAULT), now()]);
         $id = (int) $pdo->lastInsertId();
-        add_transaction($pdo, $id, INITIAL_POINTS, 'initial', 'Saldo awal', null, null, $admin_id);
+        if (INITIAL_POINTS !== 0) {
+            add_transaction($pdo, $id, INITIAL_POINTS, 'initial', 'Poin awal', null, null, $admin_id);
+        }
         $pdo->commit();
         return $id;
     } catch (Throwable $e) {
@@ -163,9 +165,9 @@ function clean_question_input(array $in): array
     if (!in_array($type, ['single', 'multi'], true)) {
         throw new AppError('Tipe pertanyaan tidak valid.');
     }
-    $min_bet = filter_var($in['min_bet'] ?? 1000, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+    $min_bet = filter_var($in['min_bet'] ?? 10, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
     if ($min_bet === false) {
-        throw new AppError('Minimal taruhan harus bilangan bulat positif.');
+        throw new AppError('Poin per tebakan harus bilangan bulat positif.');
     }
 
     $pdo     = db();
@@ -457,7 +459,7 @@ function valid_points($raw, bool $allow_negative): int
     return $n;
 }
 
-/** Koreksi (positif/negatif) ke satu pemain. Ditolak kalau membuat saldo minus. */
+/** Koreksi (positif/negatif) ke satu pemain. Skor boleh minus (sistem skor bersih). */
 function adjust_points(int $player_id, $amount_raw, string $note, int $admin_id): int
 {
     $amount = valid_points($amount_raw, true);
@@ -465,9 +467,6 @@ function adjust_points(int $player_id, $amount_raw, string $note, int $admin_id)
     return db_tx_immediate(function (PDO $pdo) use ($player_id, $amount, $note, $admin_id) {
         find_or_fail($pdo, 'players', $player_id, 'Pemain');
         $balance = get_balance($player_id, $pdo);
-        if ($balance + $amount < 0) {
-            throw new AppError('Koreksi ditolak: saldo akan jadi minus (saldo sekarang ' . fmt_points($balance) . ' poin).');
-        }
         add_transaction($pdo, $player_id, $amount, 'adjustment', $note, null, null, $admin_id);
         return $balance + $amount;
     });

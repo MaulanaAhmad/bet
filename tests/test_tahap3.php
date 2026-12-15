@@ -9,29 +9,28 @@ $past   = date('Y-m-d H:i:s', time() - 60);
 
 echo "A. Pemain\n";
 $p1 = create_player('Budi', '1111', 1);
-check('pemain dibuat, saldo awal 100.000 (dari ledger)', get_balance($p1) === 100000);
-$tx = $pdo->query("SELECT type, amount, created_by FROM point_transactions WHERE player_id = $p1")->fetchAll();
-check('tepat 1 transaksi "initial" 100.000, created_by = admin',
-    count($tx) === 1 && $tx[0]['type'] === 'initial' && (int) $tx[0]['amount'] === 100000 && (int) $tx[0]['created_by'] === 1);
+check('pemain dibuat, poin awal 0 (dari ledger)', get_balance($p1) === 0);
+$tx = $pdo->query("SELECT COUNT(*) FROM point_transactions WHERE player_id = $p1")->fetchColumn();
+check('tanpa transaksi "initial" (skor mulai dari 0)', (int) $tx === 0);
 expect_error('nama kembar (beda huruf) ditolak', fn() => create_player('BUDI', '2222'), 'sudah dipakai');
 expect_error('PIN 3 digit ditolak', fn() => create_player('Citra', '123'), '4 digit');
 expect_error('PIN huruf ditolak', fn() => create_player('Citra', 'abcd'), '4 digit');
 expect_error('nama kosong ditolak', fn() => create_player('   ', '1234'), 'wajib');
-check('pemain gagal tidak meninggalkan transaksi yatim',
-    (int) $pdo->query('SELECT COUNT(*) FROM point_transactions')->fetchColumn() === 1);
+check('pemain gagal tidak ikut tersimpan',
+    (int) $pdo->query('SELECT COUNT(*) FROM players')->fetchColumn() === 2
+    && (int) $pdo->query('SELECT COUNT(*) FROM point_transactions')->fetchColumn() === 0);
 reset_pin($p1, '9999');
 $hash = $pdo->query("SELECT pin_hash FROM players WHERE id = $p1")->fetchColumn();
 check('reset PIN: PIN baru berlaku, lama tidak', password_verify('9999', $hash) && !password_verify('1111', $hash));
 expect_error('reset PIN 5 digit ditolak', fn() => reset_pin($p1, '12345'), '4 digit');
 rename_player($p1, 'Budi S');
 check('ganti nama pemain', $pdo->query("SELECT name FROM players WHERE id = $p1")->fetchColumn() === 'Budi S');
-check('ganti nama tidak mengubah saldo', get_balance($p1) === 100000);
+check('ganti nama tidak mengubah poin', get_balance($p1) === 0);
 expect_error('ganti nama ke nama admin ditolak', fn() => rename_player($p1, 'admin'), 'sudah dipakai');
 $p2 = create_player('Citra', '2222');
 $all = get_all_balances();
-check('get_all_balances: 3 akun, admin 0, pemain 100.000',
-    count($all) === 3 && (int) array_column($all, 'balance', 'name')['Admin'] === 0
-    && (int) array_column($all, 'balance', 'name')['Citra'] === 100000);
+check('get_all_balances: 3 akun, semua 0',
+    count($all) === 3 && array_map('intval', array_column($all, 'balance')) === [0, 0, 0]);
 
 echo "B. Pelari\n";
 $r = [];
@@ -74,8 +73,8 @@ $base = ['title' => 'Q', 'type' => 'single', 'closes_at' => $future, 'min_bet' =
 expect_error('1 opsi saja ditolak', fn() => create_question($base + ['options' => [['label' => 'A'], ['label' => '']]]), 'minimal 2');
 expect_error('opsi kembar ditolak', fn() => create_question($base + ['options' => [['label' => 'A'], ['label' => 'a']]]), 'lebih dari sekali');
 expect_error('judul kosong ditolak', fn() => create_question(['title' => ''] + $base + ['options' => [['label' => 'A'], ['label' => 'B']]]), 'Judul');
-expect_error('min_bet 0 ditolak', fn() => create_question(['min_bet' => 0] + $base + ['options' => [['label' => 'A'], ['label' => 'B']]]), 'Minimal taruhan');
-expect_error('min_bet desimal ditolak', fn() => create_question(['min_bet' => '1.5'] + $base + ['options' => [['label' => 'A'], ['label' => 'B']]]), 'Minimal taruhan');
+expect_error('min_bet 0 ditolak', fn() => create_question(['min_bet' => 0] + $base + ['options' => [['label' => 'A'], ['label' => 'B']]]), 'Poin per tebakan');
+expect_error('min_bet desimal ditolak', fn() => create_question(['min_bet' => '1.5'] + $base + ['options' => [['label' => 'A'], ['label' => 'B']]]), 'Poin per tebakan');
 expect_error('waktu tutup ngawur ditolak', fn() => create_question(['closes_at' => '31-12-2026'] + $base + ['options' => [['label' => 'A'], ['label' => 'B']]]), 'Waktu tutup');
 expect_error('tanggal 30 Februari ditolak', fn() => create_question(['closes_at' => '2027-02-30 10:00'] + $base + ['options' => [['label' => 'A'], ['label' => 'B']]]), 'Waktu tutup');
 expect_error('runner_id fiktif ditolak', fn() => create_question($base + ['options' => [['label' => 'A', 'runner_id' => 999], ['label' => 'B']]]), 'Pelari');
@@ -146,10 +145,10 @@ foreach (['players', 'runners', 'questions'] as $tab) {
 $res = post_with_csrf('admin', '/admin.php?tab=players', ['action' => 'player_create', 'name' => 'Dewi', 'pin' => '4444']);
 check('tambah pemain lewat form -> redirect', $res['code'] === 302 && str_contains($res['loc'], 'tab=players'));
 $res = http('GET', '/admin.php?tab=players', 'admin');
-check('pesan sukses + saldo Dewi 100.000 tampil',
-    str_contains($res['body'], 'Pemain &quot;Dewi&quot; dibuat') && (bool) preg_match('/Dewi.*?100\.000 poin/s', $res['body']));
+check('pesan sukses + Dewi tampil dengan 0 poin',
+    str_contains($res['body'], 'Pemain &quot;Dewi&quot; dibuat') && (bool) preg_match('/Dewi.*?>0 poin/s', $res['body']));
 $res = http('GET', '/admin.php?tab=players', 'admin');
-check('pesan sukses hanya muncul sekali', !str_contains($res['body'], 'dibuat dengan saldo awal'));
+check('pesan sukses hanya muncul sekali', !str_contains($res['body'], '&quot; dibuat'));
 check('Dewi bisa login dengan PIN yang diketik admin', web_login('dewi', 'Dewi', '4444')['code'] === 302);
 
 $res = post_with_csrf('admin', '/admin.php?tab=players', ['action' => 'player_create', 'name' => 'Eko', 'pin' => '12']);

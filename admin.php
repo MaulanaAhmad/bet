@@ -24,7 +24,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         switch ($action) {
             case 'player_create':
                 create_player($str('name'), $str('pin'), $me['id']);
-                $msg = 'Pemain "' . trim($str('name')) . '" dibuat dengan saldo awal ' . fmt_points(INITIAL_POINTS) . ' poin.';
+                $msg = 'Pemain "' . trim($str('name')) . '" dibuat (poin awal ' . fmt_points(INITIAL_POINTS) . ').';
                 $tab = 'players';
                 break;
             case 'player_rename':
@@ -39,7 +39,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 break;
             case 'player_adjust':
                 $new_balance = adjust_points($id, $str('amount'), $str('note'), $me['id']);
-                $msg = 'Koreksi tercatat. Saldo sekarang ' . fmt_points($new_balance) . ' poin.';
+                $msg = 'Koreksi tercatat. Poin sekarang ' . fmt_points($new_balance) . ' poin.';
                 $tab = 'players';
                 break;
             case 'runner_create':
@@ -149,7 +149,7 @@ function question_form(array $v, string $action, int $id, array $runners, string
                     <option value="single" <?= $v['type'] === 'single' ? 'selected' : '' ?>>Single (1 benar)</option>
                     <option value="multi" <?= $v['type'] === 'multi' ? 'selected' : '' ?>>Multi (bbrp benar)</option>
                 </select></label>
-            <label class="block"><span class="text-sm font-medium">Min. taruhan</span>
+            <label class="block"><span class="text-sm font-medium">Poin per tebakan (tiket)</span>
                 <input name="min_bet" type="number" min="1" step="1" required value="<?= e($v['min_bet']) ?>" class="<?= $input ?>"></label>
         </div>
         <label class="block"><span class="text-sm font-medium">Waktu tutup (WIB)</span>
@@ -215,7 +215,7 @@ render_header('Panel Admin');
                 <h2 class="font-semibold">Riwayat poin: <?= e($history_player['name']) ?></h2>
                 <a href="admin.php?tab=players" class="text-sm underline">Tutup</a>
             </div>
-            <p class="text-sm mb-2">Saldo sekarang: <strong><?= fmt_points((int) $history_player['balance']) ?> poin</strong></p>
+            <p class="text-sm mb-2">Poin sekarang: <strong><?= fmt_points((int) $history_player['balance']) ?> poin</strong></p>
             <div class="divide-y text-sm">
                 <?php foreach (point_history($history_id) as $t): ?>
                     <div class="py-2 flex justify-between gap-3">
@@ -226,7 +226,7 @@ render_header('Panel Admin');
                         </div>
                         <div class="text-right shrink-0 tabular-nums">
                             <div class="font-semibold <?= $t['amount'] > 0 ? 'text-emerald-700' : 'text-red-600' ?>"><?= ($t['amount'] > 0 ? '+' : '') . fmt_points($t['amount']) ?></div>
-                            <div class="text-xs text-slate-400">saldo <?= fmt_points($t['balance']) ?></div>
+                            <div class="text-xs text-slate-400">total <?= fmt_points($t['balance']) ?></div>
                         </div>
                     </div>
                 <?php endforeach; ?>
@@ -242,7 +242,7 @@ render_header('Panel Admin');
                 <input name="name" required maxlength="50" value="<?= e($val('player_create', 0, 'name')) ?>" class="<?= $input ?>"></label>
             <label class="block"><span class="text-sm">PIN</span>
                 <input name="pin" required inputmode="numeric" pattern="\d{4}" maxlength="4" placeholder="4 digit" class="<?= $input ?>"></label>
-            <button class="<?= $btn ?> bg-emerald-600 text-white col-span-2 py-3">Tambah (saldo awal <?= fmt_points(INITIAL_POINTS) ?> poin)</button>
+            <button class="<?= $btn ?> bg-emerald-600 text-white col-span-2 py-3">Tambah (poin awal <?= fmt_points(INITIAL_POINTS) ?>)</button>
         </form>
     </section>
 
@@ -335,9 +335,9 @@ render_header('Panel Admin');
 
     // Isian awal form "buat pertanyaan": dari isian gagal, dari template, atau kosong.
     $tpl_error = null;
-    $new = ['title' => '', 'type' => 'single', 'min_bet' => 1000, 'closes_at' => $dtl($last_close), 'options' => []];
+    $new = ['title' => '', 'type' => 'single', 'min_bet' => 10, 'closes_at' => $dtl($last_close), 'options' => []];
     if ($failed_action === 'question_create:0') {
-        $new = ['title' => $old['title'] ?? '', 'type' => $old['type'] ?? 'single', 'min_bet' => $old['min_bet'] ?? 1000,
+        $new = ['title' => $old['title'] ?? '', 'type' => $old['type'] ?? 'single', 'min_bet' => $old['min_bet'] ?? 10,
                 'closes_at' => $old['closes_at'] ?? '', 'options' => array_values((array) ($old['options'] ?? []))];
     } elseif (!empty($_GET['tpl'])) {
         try {
@@ -491,7 +491,7 @@ render_header('Panel Admin');
                 <span class="shrink-0 text-xs rounded-full px-2 py-1 h-fit <?= $scls ?>"><?= $slabel ?></span>
             </div>
             <div class="text-xs text-slate-500">
-                <?= $q['type'] === 'multi' ? 'Multi' : 'Single' ?> · min <?= fmt_points((int) $q['min_bet']) ?> ·
+                <?= $q['type'] === 'multi' ? 'Multi' : 'Single' ?> · tiket <?= fmt_points((int) $q['min_bet']) ?> ·
                 tutup <?= fmt_datetime($q['closes_at']) ?><?= $past && $q['status'] === 'open' ? ' <span class="text-amber-700 font-semibold">(sudah lewat, taruhan otomatis ditolak)</span>' : '' ?>
                 · pool <?= fmt_points((int) $q['total_pool']) ?> (<?= (int) $q['bet_count'] ?> taruhan)
             </div>
@@ -569,7 +569,7 @@ render_header('Panel Admin');
                                'closes_at' => $dtl($q['closes_at']), 'options' => $q['options']];
                         question_form($v, 'question_update', $qid, $runners, $input, $btn);
                     else: ?>
-                        <p class="text-xs text-slate-500 mb-2">Sudah dibuka: hanya judul & waktu tutup yang bisa diubah. Opsi, tipe, dan min. taruhan terkunci.</p>
+                        <p class="text-xs text-slate-500 mb-2">Sudah dibuka: hanya judul & waktu tutup yang bisa diubah. Opsi, tipe, dan poin per tebakan terkunci.</p>
                         <form method="post" action="admin.php?tab=questions" class="space-y-2">
                             <?= csrf_field() ?>
                             <input type="hidden" name="action" value="question_update"><input type="hidden" name="id" value="<?= $qid ?>">

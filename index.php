@@ -1,5 +1,5 @@
 <?php
-// Halaman pemain: saldo, daftar pertanyaan, pasang tebakan, taruhan saya.
+// Halaman pemain: skor, daftar pertanyaan, pilih jawaban (tiket sama rata), taruhan saya.
 // Data awal disisipkan langsung di halaman; setelah itu disegarkan lewat api.php.
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/bet_lib.php';
@@ -21,7 +21,6 @@ function playerApp() {
         clockOffset: 0,         // selisih jam server - jam HP (detik)
         tick: Date.now(),       // dipakai supaya countdown ter-update tiap detik
         modal: null,            // {question, option_id}
-        amount: '',
         sending: false,
         error: '',
         toast: '',
@@ -40,10 +39,15 @@ function playerApp() {
 
         pts(n) { return Number(n).toLocaleString('id-ID'); },
         signed(n) { return (n > 0 ? '+' : '') + this.pts(n); },
-        // Estimasi multiplier = total_pool / stake_opsi (masih bisa berubah sampai ditutup)
-        multiplier(q, o) {
-            if (!o.stake) return '–';
-            return '×' + (q.total_pool / o.stake).toLocaleString('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+        // Opsi yang sedang kupilih di pertanyaan ini (null kalau belum menebak)
+        myPick(q) { if (!q) return null; const o = q.options.find(o => o.my_stake > 0); return o ? o.id : null; },
+        // Perkiraan untung bersih kalau opsi ini benar (tipe single), dengan asumsi aku memilih opsi ini:
+        // pool dibagi rata ke semua yang memilihnya, dikurangi tiketku. Masih bisa berubah sampai ditutup.
+        estimate(q, o) {
+            const mine = this.myPick(q);
+            const pool = q.total_pool + (mine ? 0 : q.ticket);
+            const n = o.pickers + (mine === o.id ? 0 : 1);
+            return Math.floor(pool / n) - q.ticket;
         },
         get myRank() { const r = this.leaderboard.find(x => x.id === this.me.id); return r ? r.rank : null; },
         countdown(q) {
@@ -65,8 +69,8 @@ function playerApp() {
         betLabel(b) {
             return {
                 menunggu:     ['Menunggu', 'bg-slate-100 text-slate-700'],
-                menang:       ['Menang +' + this.pts(b.payout), 'bg-emerald-100 text-emerald-800'],
-                kalah:        ['Kalah', 'bg-red-100 text-red-700'],
+                menang:       ['Menang ' + this.signed(b.net), 'bg-emerald-100 text-emerald-800'],
+                kalah:        ['Kalah ' + this.signed(b.net), 'bg-red-100 text-red-700'],
                 dikembalikan: ['Dikembalikan', 'bg-sky-100 text-sky-800'],
             }[b.status];
         },
@@ -84,14 +88,12 @@ function playerApp() {
         },
 
         openModal(q, option_id = null) {
-            this.modal = { question: q, option_id: option_id ?? (q.options.length ? q.options[0].id : null) };
-            this.amount = this.balance >= q.min_bet ? String(q.min_bet) : '';
+            this.modal = { question: q, option_id: option_id ?? this.myPick(q) ?? (q.options.length ? q.options[0].id : null) };
             this.error = '';
         },
-        get amountNum() { return /^\d+$/.test(this.amount) ? parseInt(this.amount, 10) : 0; },
         get canSubmit() {
             return this.modal && !this.sending && this.modal.option_id &&
-                   this.amountNum >= this.modal.question.min_bet && this.amountNum <= this.balance;
+                   this.modal.option_id !== this.myPick(this.modal.question);
         },
         async submitBet() {
             if (!this.canSubmit) return;
@@ -107,7 +109,6 @@ function playerApp() {
                     body: JSON.stringify({
                         question_id: this.modal.question.id,
                         option_id: this.modal.option_id,
-                        amount: this.amountNum,
                     }),
                 });
                 if (res.status === 401) { location.href = 'login.php'; return; }
@@ -146,9 +147,9 @@ function playerApp() {
     </header>
 
     <section class="bg-gradient-to-br from-emerald-600 to-emerald-700 text-white rounded-2xl shadow p-5">
-        <div class="text-sm opacity-90">Saldo kamu</div>
+        <div class="text-sm opacity-90">Poin kamu</div>
         <div class="text-3xl font-bold tabular-nums" data-testid="balance">
-            <span x-text="pts(balance)"><?= fmt_points($state['balance']) ?></span> poin
+            <span x-text="signed(balance)"><?= ($state['balance'] > 0 ? '+' : '') . fmt_points($state['balance']) ?></span> poin
         </div>
         <div class="text-xs opacity-80 mt-1">
             <span x-show="myRank">Peringkat <strong x-text="'#' + myRank"></strong> dari <span x-text="leaderboard.length"></span> · </span>Poin virtual gratis, bukan uang asli.
@@ -186,21 +187,20 @@ function playerApp() {
                                     class="w-full flex justify-between items-center rounded-xl border border-slate-200 px-3 py-3 text-left active:bg-slate-50">
                                 <span>
                                     <span class="font-medium" x-text="o.label"></span>
-                                    <span x-show="o.my_stake > 0" class="block text-xs text-emerald-700">
-                                        Tebakanmu: <span x-text="pts(o.my_stake)"></span>
-                                    </span>
+                                    <span x-show="o.my_stake > 0" class="block text-xs text-emerald-700 font-semibold">✓ Pilihanmu</span>
                                 </span>
                                 <span class="text-right shrink-0">
-                                    <span class="block font-semibold text-emerald-700 tabular-nums" x-text="multiplier(q, o)" data-testid="mult"></span>
-                                    <span class="block text-xs text-slate-500 tabular-nums" x-text="pts(o.stake) + ' poin'"></span>
+                                    <span x-show="q.type === 'single'" class="block font-semibold text-emerald-700 tabular-nums"
+                                          x-text="'benar: ' + signed(estimate(q, o))" data-testid="est"></span>
+                                    <span class="block text-xs text-slate-500 tabular-nums" x-text="o.pickers + ' orang'"></span>
                                 </span>
                             </button>
                         </li>
                     </template>
                 </ul>
                 <div class="text-xs text-slate-400">
-                    ×multiplier = perkiraan bayaran per 1 poin, masih bisa berubah sampai pertanyaan ditutup.<br>
-                    Min. <span x-text="pts(q.min_bet)"></span> poin · tutup <span x-text="q.closes_at"></span> WIB
+                    Tiket <strong x-text="pts(q.ticket)"></strong> poin per orang. Pool dibagi rata ke yang menebak benar<span x-show="q.type === 'single'"> (perkiraan masih bisa berubah)</span>.<br>
+                    Tutup <span x-text="q.closes_at"></span> WIB
                 </div>
             </article>
         </template>
@@ -220,8 +220,8 @@ function playerApp() {
                         <li class="flex justify-between rounded px-2 py-1"
                             :class="q.phase === 'settled' && o.is_winner ? 'bg-emerald-50 font-semibold text-emerald-800' : 'bg-slate-50'">
                             <span><span x-show="q.phase === 'settled' && o.is_winner">✓ </span><span x-text="o.label"></span>
-                                <span x-show="o.my_stake > 0" class="text-xs text-slate-500">(tebakanmu <span x-text="pts(o.my_stake)"></span>)</span></span>
-                            <span class="tabular-nums text-slate-500" x-text="pts(o.stake)"></span>
+                                <span x-show="o.my_stake > 0" class="text-xs text-slate-500">(pilihanmu)</span></span>
+                            <span class="tabular-nums text-slate-500" x-text="o.pickers + ' orang'"></span>
                         </li>
                     </template>
                 </ul>
@@ -238,7 +238,7 @@ function playerApp() {
                     <div class="text-sm font-medium" x-text="b.question_title"></div>
                     <span class="shrink-0 h-fit text-xs rounded-full px-2 py-1" :class="betLabel(b)[1]" x-text="betLabel(b)[0]"></span>
                 </div>
-                <div class="text-sm mt-1"><span x-text="b.option_label"></span> · <strong x-text="pts(b.amount)"></strong> poin</div>
+                <div class="text-sm mt-1"><span x-text="b.option_label"></span> · tiket <strong x-text="pts(b.amount)"></strong> poin</div>
                 <div class="text-xs text-slate-400" x-text="b.created_at"></div>
             </div>
         </template>
@@ -253,12 +253,12 @@ function playerApp() {
                           :class="r.rank <= 3 ? 'text-amber-600' : 'text-slate-400'"
                           x-text="r.rank <= 3 ? ['🥇', '🥈', '🥉'][r.rank - 1] : r.rank"></span>
                     <span class="flex-1 font-medium" x-text="r.name + (r.id === me.id ? ' (kamu)' : '')"></span>
-                    <span class="tabular-nums font-semibold" x-text="pts(r.balance)"></span>
+                    <span class="tabular-nums font-semibold" :class="r.balance < 0 ? 'text-red-600' : ''" x-text="signed(r.balance)"></span>
                 </div>
             </template>
             <p x-show="leaderboard.length === 0" class="p-4 text-sm text-slate-500 text-center">Belum ada pemain.</p>
         </div>
-        <p class="text-xs text-slate-500 text-center mt-2">Berdasarkan saldo saat ini. Poin yang sedang dipasang belum dihitung sampai hasil keluar.</p>
+        <p class="text-xs text-slate-500 text-center mt-2">Semua mulai dari 0. Tiket yang masih menunggu hasil sudah terpotong (minus) sampai hasil keluar.</p>
     </div>
 
     <!-- ===================== Tab Riwayat poin -->
@@ -273,7 +273,7 @@ function playerApp() {
                 </div>
                 <div class="text-right shrink-0">
                     <div class="font-semibold tabular-nums" :class="t.amount > 0 ? 'text-emerald-700' : 'text-red-600'" x-text="signed(t.amount)"></div>
-                    <div class="text-xs text-slate-400 tabular-nums">saldo <span x-text="pts(t.balance)"></span></div>
+                    <div class="text-xs text-slate-400 tabular-nums">total <span x-text="signed(t.balance)"></span></div>
                 </div>
             </div>
         </template>
@@ -301,34 +301,23 @@ function playerApp() {
                     </template>
                 </fieldset>
 
-                <div>
-                    <label class="text-sm font-medium" for="amount">Nominal (poin)</label>
-                    <input id="amount" x-model="amount" @input="amount = amount.replace(/\D/g, '')" inputmode="numeric" autocomplete="off"
-                           class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-3 text-lg tabular-nums">
-                    <div class="grid grid-cols-4 gap-2 mt-2">
-                        <template x-for="v in [5000, 10000, 25000]" :key="v">
-                            <button type="button" @click="amount = String(v)" :disabled="v > balance"
-                                    class="rounded-lg bg-slate-100 py-2 text-sm font-semibold disabled:opacity-40"
-                                    x-text="(v / 1000) + 'rb'"></button>
-                        </template>
-                        <button type="button" @click="amount = String(balance)" :disabled="balance <= 0"
-                                class="rounded-lg bg-slate-100 py-2 text-sm font-semibold disabled:opacity-40">Semua</button>
-                    </div>
-                    <p class="text-xs text-slate-500 mt-2">
-                        Saldo <span x-text="pts(balance)"></span> · min. <span x-text="pts(modal?.question.min_bet ?? 0)"></span> poin
-                    </p>
-                    <p x-show="amountNum > balance" class="text-xs text-red-600 mt-1">Nominal melebihi saldo.</p>
-                    <p x-show="modal && amount !== '' && amountNum < modal.question.min_bet" class="text-xs text-red-600 mt-1">Di bawah minimal tebakan.</p>
-                </div>
+                <p class="text-sm text-slate-600 bg-slate-50 rounded-lg p-3">
+                    <template x-if="modal && !myPick(modal?.question)">
+                        <span>Tiket <strong x-text="pts(modal?.question.ticket ?? 0)"></strong> poin dipotong sekali. Kalau benar, kamu dapat bagian pool; kalau salah, minus tiket.</span>
+                    </template>
+                    <template x-if="modal && myPick(modal?.question)">
+                        <span>Kamu sudah menebak. Ganti pilihan <strong>gratis</strong> sampai pertanyaan ditutup.</span>
+                    </template>
+                </p>
 
                 <p x-show="error" x-text="error" class="text-sm bg-red-50 text-red-700 rounded-lg p-3" role="alert"></p>
 
                 <button type="submit" :disabled="!canSubmit"
                         class="w-full rounded-lg bg-emerald-600 text-white font-semibold py-3 disabled:opacity-40">
-                    <span x-show="!sending">Pasang <span x-text="amountNum ? pts(amountNum) + ' poin' : ''"></span></span>
+                    <span x-show="!sending" x-text="modal && myPick(modal?.question) ? 'Ganti pilihan' : 'Pilih (' + pts(modal?.question.ticket ?? 0) + ' poin)'"></span>
                     <span x-show="sending">Memproses…</span>
                 </button>
-                <p class="text-xs text-slate-400 text-center">Tebakan yang sudah dipasang tidak bisa dibatalkan.</p>
+                <p class="text-xs text-slate-400 text-center">Tebakan tidak bisa dibatalkan, tapi pilihannya bisa diganti sampai ditutup.</p>
             </form>
         </template>
     </div>

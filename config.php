@@ -16,6 +16,6 @@ defined('ADMIN_PIN')  || define('ADMIN_PIN', getenv('ADMIN_PIN') ?: '');
 defined('DB_PATH') || define('DB_PATH', __DIR__ . '/data/app.db');
 
 // Saldo awal pemain (poin virtual gratis). Admin TIDAK mendapat saldo awal.
-defined('INITIAL_POINTS') || define('INITIAL_POINTS', 100000);
+defined('INITIAL_POINTS') || define('INITIAL_POINTS', 0); // skor awal; 0 = mulai dari nol (menang +, kalah -)
 
 defined('APP_TIMEZONE') || define('APP_TIMEZONE', 'Asia/Jakarta');
