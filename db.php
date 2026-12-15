@@ -85,3 +85,27 @@ function add_transaction(
     $stmt->execute([$player_id, $amount, $type, $ref_bet_id, $ref_question_id, $note, $created_by, now()]);
     return (int) $pdo->lastInsertId();
 }
+
+/** Saldo semua pemain sekaligus (dari ledger), urut saldo terbesar. */
+function get_all_balances(?PDO $pdo = null): array
+{
+    $pdo = $pdo ?? db();
+    return $pdo->query(
+        'SELECT p.id, p.name, p.is_admin, p.created_at, COALESCE(SUM(t.amount), 0) AS balance
+         FROM players p
+         LEFT JOIN point_transactions t ON t.player_id = p.id
+         GROUP BY p.id
+         ORDER BY balance DESC, p.name COLLATE NOCASE'
+    )->fetchAll();
+}
+
+/** "2026-12-20 18:00:00" -> "20 Des 2026, 18:00". */
+function fmt_datetime(?string $value): string
+{
+    if (!$value) {
+        return '-';
+    }
+    $months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+    $ts = strtotime($value);
+    return date('j', $ts) . ' ' . $months[(int) date('n', $ts) - 1] . ' ' . date('Y, H:i', $ts);
+}

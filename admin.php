@@ -1,17 +1,417 @@
 <?php
-// SEMENTARA (Tahap 2): hanya proteksi admin. Isi lengkap dibuat di Tahap 3.
+// Panel admin: Pemain, Pelari, Pertanyaan.
+// Pola: POST -> proses -> sukses: redirect + pesan (PRG); gagal: tampilkan ulang form beserta isian lama.
 require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/admin_lib.php';
 require_once __DIR__ . '/layout.php';
 
-$me = require_admin();
+$me   = require_admin();
+$tabs = ['players' => 'Pemain', 'runners' => 'Pelari', 'questions' => 'Pertanyaan'];
+$tab  = isset($tabs[$_GET['tab'] ?? '']) ? $_GET['tab'] : 'players';
+
+$error = null;
+$old   = [];   // isian form saat gagal
+$failed_action = null;
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    csrf_check();
+    $action = (string) ($_POST['action'] ?? '');
+    $id     = (int) ($_POST['id'] ?? 0);
+    $str    = fn(string $k) => (string) ($_POST[$k] ?? '');
+    try {
+        switch ($action) {
+            case 'player_create':
+                create_player($str('name'), $str('pin'), $me['id']);
+                $msg = 'Pemain "' . trim($str('name')) . '" dibuat dengan saldo awal ' . fmt_points(INITIAL_POINTS) . ' poin.';
+                $tab = 'players';
+                break;
+            case 'player_rename':
+                rename_player($id, $str('name'));
+                $msg = 'Nama pemain diperbarui.';
+                $tab = 'players';
+                break;
+            case 'player_pin':
+                reset_pin($id, $str('pin'));
+                $msg = 'PIN berhasil direset. Jangan lupa bagikan PIN baru ke pemainnya.';
+                $tab = 'players';
+                break;
+            case 'runner_create':
+                save_runner(null, $str('name'), $str('category'), $str('bib'));
+                $msg = 'Pelari ditambahkan.';
+                $tab = 'runners';
+                break;
+            case 'runner_update':
+                save_runner($id, $str('name'), $str('category'), $str('bib'));
+                $msg = 'Data pelari diperbarui.';
+                $tab = 'runners';
+                break;
+            case 'runner_delete':
+                delete_runner($id);
+                $msg = 'Pelari dihapus.';
+                $tab = 'runners';
+                break;
+            case 'question_create':
+                create_question($_POST);
+                $msg = 'Pertanyaan dibuat sebagai draft. Klik "Buka" kalau sudah siap.';
+                $tab = 'questions';
+                break;
+            case 'question_update':
+                update_question($id, $_POST);
+                $msg = 'Pertanyaan diperbarui.';
+                $tab = 'questions';
+                break;
+            case 'question_delete':
+                delete_question($id);
+                $msg = 'Pertanyaan draft dihapus.';
+                $tab = 'questions';
+                break;
+            case 'question_status':
+                set_question_status($id, $str('status'));
+                $msg = ['open' => 'Pertanyaan dibuka untuk taruhan.', 'closed' => 'Pertanyaan ditutup.'][$str('status')] ?? 'Status diubah.';
+                $tab = 'questions';
+                break;
+            default:
+                throw new AppError('Aksi tidak dikenal.');
+        }
+        $_SESSION['flash'] = ['ok', $msg];
+        header('Location: admin.php?tab=' . $tab);
+        exit;
+    } catch (AppError $e) {
+        http_response_code(422);
+        $error = $e->getMessage();
+        $old   = $_POST;
+        $failed_action = $action . ':' . $id;
+        $tab   = str_starts_with($action, 'player') ? 'players'
+               : (str_starts_with($action, 'runner') ? 'runners' : 'questions');
+    }
+}
+
+$flash = $_SESSION['flash'] ?? null;
+unset($_SESSION['flash']);
+
+// ---- Helper tampilan
+$sel  = fn($a, $b) => (string) $a === (string) $b ? 'selected' : '';
+$dtl  = fn(?string $v) => $v ? str_replace(' ', 'T', substr($v, 0, 16)) : ''; // untuk input datetime-local
+$val  = fn(string $action, int $id, string $key, $default = '') =>
+        $failed_action === "$action:$id" ? (string) ($old[$key] ?? '') : (string) $default;
+$status_label = [
+    'draft' => ['Draft', 'bg-slate-200 text-slate-700'],
+    'open' => ['Dibuka', 'bg-emerald-100 text-emerald-800'],
+    'closed' => ['Ditutup', 'bg-amber-100 text-amber-800'],
+    'settled' => ['Selesai', 'bg-sky-100 text-sky-800'],
+    'void' => ['Dibatalkan', 'bg-red-100 text-red-700'],
+];
+$input = 'mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-base bg-white';
+$btn   = 'rounded-lg px-4 py-2 font-semibold text-sm';
+
+$runners = list_runners();
+
+/** Form pertanyaan lengkap (buat baru / edit draft). */
+function question_form(array $v, string $action, int $id, array $runners, string $input, string $btn): void
+{
+    $options = $v['options'] ?: [];
+    // Tambah 2 baris kosong di akhir untuk opsi tambahan.
+    $options = array_values($options);
+    $options[] = ['label' => '', 'runner_id' => null];
+    $options[] = ['label' => '', 'runner_id' => null];
+    ?>
+    <form method="post" action="admin.php?tab=questions" class="space-y-3"
+          x-data="{ extra: 0, base: <?= count($options) ?> }">
+        <?= csrf_field() ?>
+        <input type="hidden" name="action" value="<?= e($action) ?>">
+        <input type="hidden" name="id" value="<?= $id ?>">
+        <label class="block"><span class="text-sm font-medium">Judul</span>
+            <input name="title" required maxlength="200" value="<?= e($v['title']) ?>" class="<?= $input ?>"></label>
+        <div class="grid grid-cols-2 gap-3">
+            <label class="block"><span class="text-sm font-medium">Tipe</span>
+                <select name="type" class="<?= $input ?>">
+                    <option value="single" <?= $v['type'] === 'single' ? 'selected' : '' ?>>Single (1 benar)</option>
+                    <option value="multi" <?= $v['type'] === 'multi' ? 'selected' : '' ?>>Multi (bbrp benar)</option>
+                </select></label>
+            <label class="block"><span class="text-sm font-medium">Min. taruhan</span>
+                <input name="min_bet" type="number" min="1" step="1" required value="<?= e($v['min_bet']) ?>" class="<?= $input ?>"></label>
+        </div>
+        <label class="block"><span class="text-sm font-medium">Waktu tutup (WIB)</span>
+            <input name="closes_at" type="datetime-local" required value="<?= e($v['closes_at']) ?>" class="<?= $input ?>"></label>
+
+        <div>
+            <span class="text-sm font-medium">Opsi <span class="font-normal text-slate-500">(baris kosong diabaikan, minimal 2)</span></span>
+            <div class="space-y-2 mt-1">
+                <?php foreach ($options as $i => $o): ?>
+                    <div class="flex gap-2">
+                        <input name="options[<?= $i ?>][label]" value="<?= e($o['label']) ?>" placeholder="Label opsi"
+                               maxlength="100" class="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-base">
+                        <select name="options[<?= $i ?>][runner_id]" class="w-28 rounded-lg border border-slate-300 px-1 py-2 text-sm bg-white">
+                            <option value="">tanpa pelari</option>
+                            <?php foreach ($runners as $r): ?>
+                                <option value="<?= $r['id'] ?>" <?= (string) $o['runner_id'] === (string) $r['id'] ? 'selected' : '' ?>><?= e($r['name']) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                <?php endforeach; ?>
+                <template x-for="i in extra" :key="i">
+                    <div class="flex gap-2">
+                        <input :name="'options[' + (base + i) + '][label]'" placeholder="Label opsi" maxlength="100"
+                               class="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-base">
+                    </div>
+                </template>
+            </div>
+            <button type="button" @click="extra++" class="mt-2 text-sm text-emerald-700 underline">+ tambah baris opsi</button>
+        </div>
+        <button class="<?= $btn ?> bg-emerald-600 text-white w-full py-3">Simpan</button>
+    </form>
+    <?php
+}
 
 render_header('Panel Admin');
 ?>
-<main class="max-w-md mx-auto px-4 py-6 space-y-4">
-    <h1 class="text-xl font-bold">Panel Admin</h1>
-    <p>Login sebagai <strong><?= e($me['name']) ?></strong> (admin).</p>
-    <p class="text-sm text-slate-500">Kelola pemain, pelari, dan pertanyaan menyusul di Tahap 3.</p>
-    <a href="index.php" class="underline text-sm">← Kembali</a>
+<main class="max-w-2xl mx-auto px-4 py-6 space-y-4">
+    <div class="flex items-center justify-between">
+        <h1 class="text-xl font-bold">Panel Admin</h1>
+        <a href="index.php" class="text-sm underline">← Halaman pemain</a>
+    </div>
+
+    <nav class="grid grid-cols-3 gap-1 bg-white rounded-xl p-1 shadow">
+        <?php foreach ($tabs as $key => $label): ?>
+            <a href="admin.php?tab=<?= $key ?>"
+               class="text-center py-2 rounded-lg text-sm font-semibold <?= $tab === $key ? 'bg-slate-800 text-white' : 'text-slate-600' ?>"><?= $label ?></a>
+        <?php endforeach; ?>
+    </nav>
+
+    <?php if ($flash): ?>
+        <div class="rounded-lg p-3 text-sm bg-emerald-50 text-emerald-800" role="status"><?= e($flash[1]) ?></div>
+    <?php endif; ?>
+    <?php if ($error): ?>
+        <div class="rounded-lg p-3 text-sm bg-red-50 text-red-700" role="alert"><?= e($error) ?></div>
+    <?php endif; ?>
+
+<?php if ($tab === 'players'): $players = get_all_balances(); ?>
+    <!-- ================================================= PEMAIN -->
+    <section class="bg-white rounded-2xl shadow p-4">
+        <h2 class="font-semibold mb-3">Tambah pemain</h2>
+        <form method="post" action="admin.php?tab=players" class="grid grid-cols-[1fr_6rem] gap-2 items-end">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="player_create">
+            <label class="block"><span class="text-sm">Nama</span>
+                <input name="name" required maxlength="50" value="<?= e($val('player_create', 0, 'name')) ?>" class="<?= $input ?>"></label>
+            <label class="block"><span class="text-sm">PIN</span>
+                <input name="pin" required inputmode="numeric" pattern="\d{4}" maxlength="4" placeholder="4 digit" class="<?= $input ?>"></label>
+            <button class="<?= $btn ?> bg-emerald-600 text-white col-span-2 py-3">Tambah (saldo awal <?= fmt_points(INITIAL_POINTS) ?> poin)</button>
+        </form>
+    </section>
+
+    <section class="bg-white rounded-2xl shadow divide-y">
+        <h2 class="font-semibold p-4">Daftar pemain (<?= count($players) ?>)</h2>
+        <?php foreach ($players as $p): $pid = (int) $p['id']; ?>
+            <details class="p-4" <?= str_ends_with((string) $failed_action, ":$pid") && str_starts_with((string) $failed_action, 'player_') ? 'open' : '' ?>>
+                <summary class="flex justify-between items-center cursor-pointer list-none">
+                    <span class="font-medium"><?= e($p['name']) ?>
+                        <?php if ($p['is_admin']): ?><span class="ml-1 text-xs bg-slate-800 text-white rounded px-1.5 py-0.5">admin</span><?php endif; ?>
+                    </span>
+                    <span class="tabular-nums"><?= fmt_points((int) $p['balance']) ?> poin</span>
+                </summary>
+                <div class="grid sm:grid-cols-2 gap-3 mt-3">
+                    <form method="post" action="admin.php?tab=players" class="flex gap-2 items-end">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="action" value="player_rename"><input type="hidden" name="id" value="<?= $pid ?>">
+                        <label class="flex-1"><span class="text-xs text-slate-500">Ganti nama</span>
+                            <input name="name" required maxlength="50" value="<?= e($val('player_rename', $pid, 'name', $p['name'])) ?>" class="<?= $input ?>"></label>
+                        <button class="<?= $btn ?> bg-slate-200">Simpan</button>
+                    </form>
+                    <form method="post" action="admin.php?tab=players" class="flex gap-2 items-end">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="action" value="player_pin"><input type="hidden" name="id" value="<?= $pid ?>">
+                        <label class="flex-1"><span class="text-xs text-slate-500">PIN baru</span>
+                            <input name="pin" required inputmode="numeric" pattern="\d{4}" maxlength="4" placeholder="4 digit" class="<?= $input ?>"></label>
+                        <button class="<?= $btn ?> bg-slate-200">Reset PIN</button>
+                    </form>
+                </div>
+            </details>
+        <?php endforeach; ?>
+    </section>
+
+<?php elseif ($tab === 'runners'): ?>
+    <!-- ================================================= PELARI -->
+    <section class="bg-white rounded-2xl shadow p-4">
+        <h2 class="font-semibold mb-3">Tambah pelari</h2>
+        <form method="post" action="admin.php?tab=runners" class="grid grid-cols-[1fr_5rem_5rem] gap-2 items-end">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="runner_create">
+            <label><span class="text-sm">Nama</span><input name="name" required maxlength="50" value="<?= e($val('runner_create', 0, 'name')) ?>" class="<?= $input ?>"></label>
+            <label><span class="text-sm">Kategori</span><input name="category" maxlength="20" placeholder="10K" value="<?= e($val('runner_create', 0, 'category')) ?>" class="<?= $input ?>"></label>
+            <label><span class="text-sm">No. dada</span><input name="bib" maxlength="20" value="<?= e($val('runner_create', 0, 'bib')) ?>" class="<?= $input ?>"></label>
+            <button class="<?= $btn ?> bg-emerald-600 text-white col-span-3 py-3">Tambah pelari</button>
+        </form>
+    </section>
+
+    <section class="bg-white rounded-2xl shadow divide-y">
+        <h2 class="font-semibold p-4">Daftar pelari (<?= count($runners) ?>)</h2>
+        <?php if (!$runners): ?><p class="p-4 text-sm text-slate-500">Belum ada pelari.</p><?php endif; ?>
+        <?php foreach ($runners as $r): $rid = (int) $r['id']; ?>
+            <details class="p-4" <?= $failed_action === "runner_update:$rid" || $failed_action === "runner_delete:$rid" ? 'open' : '' ?>>
+                <summary class="flex justify-between cursor-pointer list-none">
+                    <span class="font-medium"><?= e($r['name']) ?></span>
+                    <span class="text-sm text-slate-500"><?= e($r['category'] ?? '-') ?><?= $r['bib'] ? ' · #' . e($r['bib']) : '' ?></span>
+                </summary>
+                <form method="post" action="admin.php?tab=runners" class="grid grid-cols-[1fr_5rem_5rem] gap-2 items-end mt-3">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="runner_update"><input type="hidden" name="id" value="<?= $rid ?>">
+                    <input name="name" required maxlength="50" value="<?= e($val('runner_update', $rid, 'name', $r['name'])) ?>" class="<?= $input ?>">
+                    <input name="category" maxlength="20" value="<?= e($val('runner_update', $rid, 'category', $r['category'])) ?>" class="<?= $input ?>">
+                    <input name="bib" maxlength="20" value="<?= e($val('runner_update', $rid, 'bib', $r['bib'])) ?>" class="<?= $input ?>">
+                    <button class="<?= $btn ?> bg-slate-200 col-span-3">Simpan perubahan</button>
+                </form>
+                <form method="post" action="admin.php?tab=runners" class="mt-2" onsubmit="return confirm('Hapus pelari ini?')">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="runner_delete"><input type="hidden" name="id" value="<?= $rid ?>">
+                    <button class="text-sm text-red-600 underline">Hapus pelari</button>
+                </form>
+            </details>
+        <?php endforeach; ?>
+    </section>
+
+<?php else:
+    $questions  = list_questions();
+    $categories = list_categories();
+    $active     = (int) db()->query('SELECT COUNT(DISTINCT player_id) FROM bets')->fetchColumn();
+    $last_close = db()->query('SELECT closes_at FROM questions ORDER BY id DESC LIMIT 1')->fetchColumn() ?: null;
+
+    // Isian awal form "buat pertanyaan": dari isian gagal, dari template, atau kosong.
+    $tpl_error = null;
+    $new = ['title' => '', 'type' => 'single', 'min_bet' => 1000, 'closes_at' => $dtl($last_close), 'options' => []];
+    if ($failed_action === 'question_create:0') {
+        $new = ['title' => $old['title'] ?? '', 'type' => $old['type'] ?? 'single', 'min_bet' => $old['min_bet'] ?? 1000,
+                'closes_at' => $old['closes_at'] ?? '', 'options' => array_values((array) ($old['options'] ?? []))];
+    } elseif (!empty($_GET['tpl'])) {
+        try {
+            $new = array_merge($new, build_template((string) $_GET['tpl'], $_GET));
+        } catch (AppError $e) {
+            $tpl_error = $e->getMessage();
+        }
+    }
+    $create_open = $failed_action === 'question_create:0' || !empty($_GET['tpl']);
+?>
+    <!-- ================================================= PERTANYAAN -->
+    <section class="grid grid-cols-3 gap-2 text-center">
+        <div class="bg-white rounded-xl shadow p-3"><div class="text-xs text-slate-500">Pertanyaan dibuka</div>
+            <div class="text-lg font-bold"><?= count(array_filter($questions, fn($q) => $q['status'] === 'open')) ?></div></div>
+        <div class="bg-white rounded-xl shadow p-3"><div class="text-xs text-slate-500">Total pool</div>
+            <div class="text-lg font-bold"><?= fmt_points(array_sum(array_column($questions, 'total_pool'))) ?></div></div>
+        <div class="bg-white rounded-xl shadow p-3"><div class="text-xs text-slate-500">Pemain aktif</div>
+            <div class="text-lg font-bold"><?= $active ?></div></div>
+    </section>
+
+    <details class="bg-white rounded-2xl shadow p-4" <?= $create_open ? 'open' : '' ?>>
+        <summary class="font-semibold cursor-pointer">+ Buat pertanyaan</summary>
+
+        <form method="get" action="admin.php" class="mt-3 p-3 bg-slate-50 rounded-xl space-y-2"
+              x-data="{ tpl: '<?= e($_GET['tpl'] ?? 'first') ?>' }">
+            <input type="hidden" name="tab" value="questions">
+            <div class="text-sm font-medium">Template cepat (mengisi form di bawah, masih bisa diedit)</div>
+            <select name="tpl" x-model="tpl" class="<?= $input ?>">
+                <?php foreach (['first' => 'Finish pertama (per kategori)', 'top3' => 'Top 3 (tipe multi)', 'finish_dnf' => 'A finish atau DNF?',
+                                'h2h' => 'A vs B (head-to-head)', 'over_under' => 'Over/Under waktu'] as $k => $l): ?>
+                    <option value="<?= $k ?>" <?= $sel($_GET['tpl'] ?? 'first', $k) ?>><?= $l ?></option>
+                <?php endforeach; ?>
+            </select>
+            <div x-show="tpl === 'first' || tpl === 'top3'">
+                <select name="category" class="<?= $input ?>">
+                    <option value="">Semua pelari</option>
+                    <?php foreach ($categories as $c): ?><option value="<?= e($c) ?>" <?= $sel($_GET['category'] ?? '', $c) ?>>Kategori <?= e($c) ?></option><?php endforeach; ?>
+                </select>
+            </div>
+            <div x-show="tpl === 'finish_dnf' || tpl === 'h2h' || tpl === 'over_under'" class="grid grid-cols-2 gap-2">
+                <select name="runner_a" class="<?= $input ?>">
+                    <option value="">Pelari A</option>
+                    <?php foreach ($runners as $r): ?><option value="<?= $r['id'] ?>" <?= $sel($_GET['runner_a'] ?? '', $r['id']) ?>><?= e($r['name']) ?></option><?php endforeach; ?>
+                </select>
+                <select name="runner_b" x-show="tpl === 'h2h'" class="<?= $input ?>">
+                    <option value="">Pelari B</option>
+                    <?php foreach ($runners as $r): ?><option value="<?= $r['id'] ?>" <?= $sel($_GET['runner_b'] ?? '', $r['id']) ?>><?= e($r['name']) ?></option><?php endforeach; ?>
+                </select>
+                <input name="time" x-show="tpl === 'over_under'" placeholder="mis. 3 jam" value="<?= e($_GET['time'] ?? '') ?>" class="<?= $input ?>">
+            </div>
+            <button class="<?= $btn ?> bg-slate-800 text-white w-full">Isi form dari template</button>
+            <?php if ($tpl_error): ?><p class="text-sm text-red-600" role="alert"><?= e($tpl_error) ?></p><?php endif; ?>
+        </form>
+
+        <div class="mt-4"><?php question_form($new, 'question_create', 0, $runners, $input, $btn); ?></div>
+    </details>
+
+    <?php if (!$questions): ?><p class="text-sm text-slate-500 text-center">Belum ada pertanyaan.</p><?php endif; ?>
+    <?php foreach ($questions as $q):
+        $qid = (int) $q['id'];
+        [$slabel, $scls] = $status_label[$q['status']];
+        $past = $q['closes_at'] <= now();
+        $is_failed = $failed_action !== null && str_ends_with($failed_action, ":$qid") && str_starts_with($failed_action, 'question_');
+    ?>
+        <article class="bg-white rounded-2xl shadow p-4 space-y-3" id="q<?= $qid ?>">
+            <div class="flex justify-between gap-2">
+                <h3 class="font-semibold"><?= e($q['title']) ?></h3>
+                <span class="shrink-0 text-xs rounded-full px-2 py-1 h-fit <?= $scls ?>"><?= $slabel ?></span>
+            </div>
+            <div class="text-xs text-slate-500">
+                <?= $q['type'] === 'multi' ? 'Multi' : 'Single' ?> · min <?= fmt_points((int) $q['min_bet']) ?> ·
+                tutup <?= fmt_datetime($q['closes_at']) ?><?= $past && $q['status'] === 'open' ? ' <span class="text-amber-700 font-semibold">(sudah lewat, taruhan otomatis ditolak)</span>' : '' ?>
+                · pool <?= fmt_points((int) $q['total_pool']) ?> (<?= (int) $q['bet_count'] ?> taruhan)
+            </div>
+            <ul class="text-sm space-y-1">
+                <?php foreach ($q['options'] as $o): ?>
+                    <li class="flex justify-between bg-slate-50 rounded px-2 py-1">
+                        <span><?= e($o['label']) ?></span><span class="tabular-nums text-slate-500"><?= fmt_points((int) $o['stake']) ?></span>
+                    </li>
+                <?php endforeach; ?>
+            </ul>
+
+            <div class="flex flex-wrap gap-2">
+                <?php
+                $transitions = ['draft' => [['open', 'Buka', 'bg-emerald-600 text-white']],
+                                'open' => [['closed', 'Tutup', 'bg-amber-500 text-white']],
+                                'closed' => $past ? [] : [['open', 'Buka lagi', 'bg-emerald-600 text-white']]];
+                foreach ($transitions[$q['status']] ?? [] as [$to, $label, $cls]): ?>
+                    <form method="post" action="admin.php?tab=questions">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="action" value="question_status"><input type="hidden" name="id" value="<?= $qid ?>">
+                        <input type="hidden" name="status" value="<?= $to ?>">
+                        <button class="<?= $btn ?> <?= $cls ?>"><?= $label ?></button>
+                    </form>
+                <?php endforeach; ?>
+                <?php if ($q['status'] === 'draft'): ?>
+                    <form method="post" action="admin.php?tab=questions" onsubmit="return confirm('Hapus pertanyaan draft ini?')">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="action" value="question_delete"><input type="hidden" name="id" value="<?= $qid ?>">
+                        <button class="<?= $btn ?> bg-red-50 text-red-700">Hapus</button>
+                    </form>
+                <?php endif; ?>
+            </div>
+
+            <?php if (in_array($q['status'], ['draft', 'open', 'closed'], true)): ?>
+                <details <?= $is_failed ? 'open' : '' ?>>
+                    <summary class="text-sm text-slate-600 underline cursor-pointer">Edit</summary>
+                    <div class="mt-3">
+                    <?php if ($q['status'] === 'draft'):
+                        $v = $is_failed && $failed_action === "question_update:$qid"
+                            ? ['title' => $old['title'] ?? '', 'type' => $old['type'] ?? 'single', 'min_bet' => $old['min_bet'] ?? '',
+                               'closes_at' => $old['closes_at'] ?? '', 'options' => array_values((array) ($old['options'] ?? []))]
+                            : ['title' => $q['title'], 'type' => $q['type'], 'min_bet' => $q['min_bet'],
+                               'closes_at' => $dtl($q['closes_at']), 'options' => $q['options']];
+                        question_form($v, 'question_update', $qid, $runners, $input, $btn);
+                    else: ?>
+                        <p class="text-xs text-slate-500 mb-2">Sudah dibuka: hanya judul & waktu tutup yang bisa diubah. Opsi, tipe, dan min. taruhan terkunci.</p>
+                        <form method="post" action="admin.php?tab=questions" class="space-y-2">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="question_update"><input type="hidden" name="id" value="<?= $qid ?>">
+                            <input name="title" required maxlength="200" value="<?= e($val('question_update', $qid, 'title', $q['title'])) ?>" class="<?= $input ?>">
+                            <input name="closes_at" type="datetime-local" required value="<?= e($val('question_update', $qid, 'closes_at', $dtl($q['closes_at']))) ?>" class="<?= $input ?>">
+                            <button class="<?= $btn ?> bg-slate-200 w-full">Simpan</button>
+                        </form>
+                    <?php endif; ?>
+                    </div>
+                </details>
+            <?php endif; ?>
+        </article>
+    <?php endforeach; ?>
+<?php endif; ?>
 </main>
 <?php
 render_footer();
