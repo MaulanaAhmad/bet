@@ -1,0 +1,5 @@
+# Database dan file pendampingnya jangan ikut ke git
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/sessions/
