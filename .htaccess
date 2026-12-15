@@ -1,0 +1,16 @@
+# Matikan daftar isi folder
+Options -Indexes
+
+# Blokir folder yang tidak boleh diakses dari browser
+RedirectMatch 404 /(data|tests|\.git)(/|$)
+
+# Blokir file database, file config/helper, dokumentasi, dan file tersembunyi
+<FilesMatch "(\.(db|sqlite|sqlite3|db-wal|db-shm|md|log|ini|sql)$|^(config|db|auth)\.php$|^\.)">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
