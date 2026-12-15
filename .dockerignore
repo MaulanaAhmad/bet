@@ -1,0 +1,12 @@
+.git
+.gitignore
+.dockerignore
+Dockerfile
+docker-compose.yml
+tests
+SPEC.md
+DEPLOY.md
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/sessions

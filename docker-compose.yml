@@ -1,0 +1,14 @@
+# Jalankan:  docker compose up -d --build
+# Setup sekali (ganti 1234 dengan PIN admin):
+#            docker compose exec -u www-data -e ADMIN_PIN=1234 web php setup.php
+services:
+  web:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:80"     # aplikasi dibuka di http://ALAMAT-SERVER:8080
+    volumes:
+      - bet-data:/var/www/html/data
+
+volumes:
+  bet-data:                    # database tersimpan di sini (permanen)

@@ -54,6 +54,7 @@ if ($fh === false) {
     setup_out('Setup ditolak: database sudah ada. Setup hanya boleh dijalankan sekali.', 403);
 }
 fclose($fh);
+@chmod(DB_PATH, 0640); // hanya pemilik (web server) yang boleh menulis
 
 $schema = <<<'SQL'
 CREATE TABLE players (
