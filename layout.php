@@ -10,6 +10,7 @@ function render_header(string $title): void
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title><?= e($title) ?> · Tebak Trail Run</title>
     <script src="https://cdn.tailwindcss.com"></script>
+    <style>[x-cloak]{display:none !important}</style>
     <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.1/dist/cdn.min.js"></script>
 </head>
 <body class="bg-slate-100 text-slate-800 min-h-screen">

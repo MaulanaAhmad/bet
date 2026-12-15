@@ -7,6 +7,9 @@ require_once __DIR__ . '/config.php';
 
 date_default_timezone_set(APP_TIMEZONE);
 
+/** Kesalahan input pengguna; pesannya aman ditampilkan ke pengguna. */
+class AppError extends RuntimeException {}
+
 /** Atur PRAGMA wajib di setiap koneksi. */
 function db_configure(PDO $pdo): void
 {
@@ -108,4 +111,24 @@ function fmt_datetime(?string $value): string
     $months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
     $ts = strtotime($value);
     return date('j', $ts) . ' ' . $months[(int) date('n', $ts) - 1] . ' ' . date('Y, H:i', $ts);
+}
+
+/**
+ * Jalankan $fn di dalam transaction "BEGIN IMMEDIATE".
+ * IMMEDIATE langsung mengunci DB untuk penulisan sejak awal, sehingga dua request
+ * bersamaan (mis. klik ganda) antre satu per satu dan yang kedua membaca saldo terbaru.
+ * Kalau $fn melempar exception, semua perubahan dibatalkan (ROLLBACK).
+ */
+function db_tx_immediate(callable $fn, ?PDO $pdo = null)
+{
+    $pdo = $pdo ?? db();
+    $pdo->exec('BEGIN IMMEDIATE');
+    try {
+        $result = $fn($pdo);
+        $pdo->exec('COMMIT');
+        return $result;
+    } catch (Throwable $e) {
+        $pdo->exec('ROLLBACK');
+        throw $e;
+    }
 }

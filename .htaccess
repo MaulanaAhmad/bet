@@ -5,7 +5,7 @@ Options -Indexes
 RedirectMatch 404 /(data|tests|\.git)(/|$)
 
 # Blokir file database, file config/helper, dokumentasi, dan file tersembunyi
-<FilesMatch "(\.(db|sqlite|sqlite3|db-wal|db-shm|md|log|ini|sql)$|^(config|db|auth|layout|admin_lib)\.php$|^\.)">
+<FilesMatch "(\.(db|sqlite|sqlite3|db-wal|db-shm|md|log|ini|sql)$|^(config|db|auth|layout|admin_lib|bet_lib)\.php$|^\.)">
     <IfModule mod_authz_core.c>
         Require all denied
     </IfModule>

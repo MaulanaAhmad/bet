@@ -120,8 +120,8 @@ check('session ID berganti setelah login', $sid_before !== '' && $sid_after !== 
 check('hitungan gagal Budi dihapus setelah berhasil',
     (int) $pdo->query("SELECT COUNT(*) FROM login_attempts WHERE name = 'budi'")->fetchColumn() === 0);
 $r = http('GET', '/index.php', 'budi');
-check('index: "Halo, Budi" + saldo 100.000 poin (dari ledger)',
-    str_contains($r['body'], 'Halo, Budi') && str_contains($r['body'], '100.000 poin'));
+check('index: nama Budi + saldo 100.000 poin (dari ledger)',
+    str_contains($r['body'], '>Budi</h1>') && (bool) preg_match('/data-testid="balance">.*?100\.000/s', $r['body']));
 check('pemain biasa tidak melihat link Panel Admin', !str_contains($r['body'], 'Panel Admin'));
 $r = http('GET', '/login.php', 'budi');
 check('sudah login, buka login.php -> redirect ke index', $r['code'] === 302 && $r['loc'] === 'index.php');
@@ -134,7 +134,7 @@ $r = http('GET', '/admin.php', 'admin');
 check('admin -> admin.php 200', $r['code'] === 200 && str_contains($r['body'], 'Panel Admin'));
 $r = http('GET', '/index.php', 'admin');
 check('admin melihat link Panel Admin & saldo 0 poin',
-    str_contains($r['body'], 'href="admin.php"') && str_contains($r['body'], '0 poin'));
+    str_contains($r['body'], 'href="admin.php"') && (bool) preg_match('/data-testid="balance">\s*<span[^>]*>0<\/span> poin/', $r['body']));
 
 echo "6. Logout\n";
 $r = http('GET', '/logout.php', 'budi');

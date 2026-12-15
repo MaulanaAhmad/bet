@@ -4,8 +4,6 @@
 
 require_once __DIR__ . '/db.php';
 
-class AppError extends RuntimeException {}
-
 // ================================================================ Validasi umum
 
 function valid_name(string $name, string $what = 'Nama'): string
