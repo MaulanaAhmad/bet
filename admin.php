@@ -3,6 +3,7 @@
 // Pola: POST -> proses -> sukses: redirect + pesan (PRG); gagal: tampilkan ulang form beserta isian lama.
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/admin_lib.php';
+require_once __DIR__ . '/settle_lib.php';
 require_once __DIR__ . '/layout.php';
 
 $me   = require_admin();
@@ -68,6 +69,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'question_status':
                 set_question_status($id, $str('status'));
                 $msg = ['open' => 'Pertanyaan dibuka untuk taruhan.', 'closed' => 'Pertanyaan ditutup.'][$str('status')] ?? 'Status diubah.';
+                $tab = 'questions';
+                break;
+            case 'question_settle':
+                $s = settle_question($id, (array) ($_POST['winners'] ?? []), $me['id'],
+                                     ['bet_count' => $str('bet_count'), 'total_pool' => $str('total_pool')]);
+                $msg = $s['mode'] === 'refund'
+                    ? 'Settle selesai. Tidak ada yang memilih jawaban benar, ' . fmt_points($s['total_paid']) . ' poin dikembalikan ke semua pemain.'
+                    : 'Settle selesai. ' . fmt_points($s['total_paid']) . ' poin dibayarkan ke pemenang'
+                      . ($s['remainder'] ? ' (sisa pembulatan ' . fmt_points($s['remainder']) . ' poin).' : '.');
+                $tab = 'questions';
+                break;
+            case 'question_void':
+                $v = void_question($id, $str('reason'), $me['id']);
+                $msg = 'Pertanyaan dibatalkan. ' . fmt_points($v['total_refund']) . ' poin dikembalikan (' . $v['bet_count'] . ' taruhan).';
                 $tab = 'questions';
                 break;
             default:
@@ -275,6 +290,7 @@ render_header('Panel Admin');
     $categories = list_categories();
     $active     = (int) db()->query('SELECT COUNT(DISTINCT player_id) FROM bets')->fetchColumn();
     $last_close = db()->query('SELECT closes_at FROM questions ORDER BY id DESC LIMIT 1')->fetchColumn() ?: null;
+    $logs       = settle_logs_by_question();
 
     // Isian awal form "buat pertanyaan": dari isian gagal, dari template, atau kosong.
     $tpl_error = null;
@@ -338,6 +354,89 @@ render_header('Panel Admin');
         <div class="mt-4"><?php question_form($new, 'question_create', 0, $runners, $input, $btn); ?></div>
     </details>
 
+    <?php
+    // ---------------- Panel input hasil + preview settle
+    $settle_id = (int) ($_GET['settle'] ?? 0);
+    if ($failed_action === 'question_settle:' . (int) ($old['id'] ?? 0)) {
+        $settle_id = (int) $old['id'];
+    }
+    if ($settle_id):
+        $sq = null;
+        foreach ($questions as $qq) { if ((int) $qq['id'] === $settle_id) { $sq = $qq; } }
+        $chosen = array_map('intval', (array) ($_GET['winners'] ?? ($old['winners'] ?? [])));
+        $preview = null; $preview_error = null;
+        if ($sq && $chosen && isset($_GET['preview'])) {
+            try { $preview = compute_settlement(db(), $settle_id, $chosen); }
+            catch (AppError $e) { $preview_error = $e->getMessage(); }
+        }
+    ?>
+    <section class="bg-white rounded-2xl shadow p-4 space-y-3 ring-2 ring-sky-400" id="settle">
+        <?php if (!$sq): ?>
+            <p class="text-sm text-red-600">Pertanyaan tidak ditemukan.</p>
+        <?php elseif ($sq['status'] !== 'closed'): ?>
+            <p class="text-sm text-red-600">Input hasil hanya untuk pertanyaan berstatus "Ditutup".</p>
+        <?php else: ?>
+            <h2 class="font-semibold">Input hasil: <?= e($sq['title']) ?></h2>
+            <form method="get" action="admin.php#settle" class="space-y-2">
+                <input type="hidden" name="tab" value="questions"><input type="hidden" name="settle" value="<?= $settle_id ?>">
+                <input type="hidden" name="preview" value="1">
+                <p class="text-sm text-slate-600">Centang opsi yang <strong>benar</strong>.
+                    <?= $sq['type'] === 'multi' ? 'Tipe multi: centang semua yang benar (mis. 3 untuk Top 3).'
+                                                : 'Tipe single: centang satu. Lebih dari satu hanya jika hasil seri.' ?></p>
+                <?php foreach ($sq['options'] as $o): ?>
+                    <label class="flex items-center gap-3 rounded-lg border border-slate-200 px-3 py-2">
+                        <input type="checkbox" name="winners[]" value="<?= (int) $o['id'] ?>" <?= in_array((int) $o['id'], $chosen, true) ? 'checked' : '' ?> class="w-5 h-5 accent-sky-600">
+                        <span class="flex-1"><?= e($o['label']) ?></span>
+                        <span class="text-sm text-slate-500 tabular-nums"><?= fmt_points((int) $o['stake']) ?></span>
+                    </label>
+                <?php endforeach; ?>
+                <button class="<?= $btn ?> bg-sky-600 text-white w-full py-3">Lihat preview pembagian</button>
+            </form>
+            <?php if ($preview_error): ?><p class="text-sm text-red-600" role="alert"><?= e($preview_error) ?></p><?php endif; ?>
+
+            <?php if ($preview): ?>
+                <div class="border-t pt-3 space-y-3" data-testid="preview">
+                    <h3 class="font-semibold">Preview pembagian</h3>
+                    <?php if ($preview['multi_winner_single']): ?>
+                        <p class="text-sm bg-amber-50 text-amber-800 rounded-lg p-3">⚠️ Pertanyaan tipe single dengan <?= count($preview['winner_ids']) ?> pemenang. Pastikan memang hasilnya seri.</p>
+                    <?php endif; ?>
+                    <dl class="grid grid-cols-2 gap-2 text-sm">
+                        <div class="bg-slate-50 rounded p-2"><dt class="text-slate-500">Jawaban benar</dt><dd class="font-semibold"><?= e(implode(', ', $preview['winner_labels'])) ?></dd></div>
+                        <div class="bg-slate-50 rounded p-2"><dt class="text-slate-500">Total pool</dt><dd class="font-semibold"><?= fmt_points($preview['total_pool']) ?></dd></div>
+                        <div class="bg-slate-50 rounded p-2"><dt class="text-slate-500">Taruhan di jawaban benar</dt><dd class="font-semibold"><?= fmt_points($preview['winning_stake']) ?></dd></div>
+                        <div class="bg-slate-50 rounded p-2"><dt class="text-slate-500">Multiplier</dt><dd class="font-semibold"><?= $preview['winning_stake'] ? '×' . number_format($preview['total_pool'] / $preview['winning_stake'], 2, ',', '.') : '-' ?></dd></div>
+                        <div class="bg-slate-50 rounded p-2"><dt class="text-slate-500">Total dibayarkan</dt><dd class="font-semibold"><?= fmt_points($preview['total_paid']) ?></dd></div>
+                        <div class="bg-slate-50 rounded p-2"><dt class="text-slate-500">Sisa pembulatan</dt><dd class="font-semibold"><?= fmt_points($preview['remainder']) ?></dd></div>
+                    </dl>
+                    <?php if ($preview['mode'] === 'refund'): ?>
+                        <p class="text-sm bg-sky-50 text-sky-800 rounded-lg p-3">Tidak ada yang memilih jawaban benar. <strong>Semua taruhan akan dikembalikan.</strong></p>
+                    <?php endif; ?>
+                    <table class="w-full text-sm">
+                        <thead><tr class="text-left text-slate-500"><th class="py-1">Pemain</th><th class="text-right">Pasang</th><th class="text-right"><?= $preview['mode'] === 'refund' ? 'Kembali' : 'Dapat' ?></th></tr></thead>
+                        <tbody>
+                        <?php foreach ($preview['players'] as $pl): ?>
+                            <tr class="border-t"><td class="py-1"><?= e($pl['player_name']) ?></td>
+                                <td class="text-right tabular-nums"><?= fmt_points($pl['staked']) ?></td>
+                                <td class="text-right tabular-nums font-semibold <?= $pl['credit'] > 0 ? 'text-emerald-700' : 'text-slate-400' ?>"><?= fmt_points($pl['credit']) ?></td></tr>
+                        <?php endforeach; ?>
+                        <?php if (!$preview['players']): ?><tr><td colspan="3" class="py-2 text-slate-500">Tidak ada taruhan.</td></tr><?php endif; ?>
+                        </tbody>
+                    </table>
+                    <form method="post" action="admin.php?tab=questions" onsubmit="return confirm('Settle bersifat FINAL dan tidak bisa dibatalkan. Lanjutkan?')">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="action" value="question_settle"><input type="hidden" name="id" value="<?= $settle_id ?>">
+                        <?php foreach ($preview['winner_ids'] as $wid): ?><input type="hidden" name="winners[]" value="<?= $wid ?>"><?php endforeach; ?>
+                        <input type="hidden" name="bet_count" value="<?= $preview['bet_count'] ?>">
+                        <input type="hidden" name="total_pool" value="<?= $preview['total_pool'] ?>">
+                        <button class="<?= $btn ?> bg-emerald-600 text-white w-full py-3">Konfirmasi settle (final)</button>
+                    </form>
+                </div>
+            <?php endif; ?>
+        <?php endif; ?>
+        <a href="admin.php?tab=questions" class="block text-center text-sm underline text-slate-600">Batal</a>
+    </section>
+    <?php endif; ?>
+
     <?php if (!$questions): ?><p class="text-sm text-slate-500 text-center">Belum ada pertanyaan.</p><?php endif; ?>
     <?php foreach ($questions as $q):
         $qid = (int) $q['id'];
@@ -357,13 +456,29 @@ render_header('Panel Admin');
             </div>
             <ul class="text-sm space-y-1">
                 <?php foreach ($q['options'] as $o): ?>
-                    <li class="flex justify-between bg-slate-50 rounded px-2 py-1">
-                        <span><?= e($o['label']) ?></span><span class="tabular-nums text-slate-500"><?= fmt_points((int) $o['stake']) ?></span>
+                    <li class="flex justify-between rounded px-2 py-1 <?= $o['is_winner'] ? 'bg-emerald-50 font-semibold text-emerald-800' : 'bg-slate-50' ?>">
+                        <span><?= $o['is_winner'] ? '✓ ' : '' ?><?= e($o['label']) ?></span><span class="tabular-nums text-slate-500"><?= fmt_points((int) $o['stake']) ?></span>
                     </li>
                 <?php endforeach; ?>
             </ul>
 
+            <?php if (isset($logs[$qid])): $lg = $logs[$qid]; ?>
+                <div class="text-sm rounded-lg p-2 <?= $lg['action'] === 'void' ? 'bg-red-50 text-red-700' : 'bg-sky-50 text-sky-800' ?>">
+                    <?php if ($lg['action'] === 'void'): ?>
+                        Dibatalkan: <?= e($lg['note']) ?> · <?= fmt_points((int) $lg['total_paid']) ?> poin dikembalikan.
+                    <?php elseif ($lg['action'] === 'refund'): ?>
+                        <?= e($lg['note']) ?>. Tidak ada yang memilih jawaban benar, <?= fmt_points((int) $lg['total_paid']) ?> poin dikembalikan.
+                    <?php else: ?>
+                        <?= e($lg['note']) ?> · dibayar <?= fmt_points((int) $lg['total_paid']) ?> · sisa pembulatan <?= fmt_points((int) $lg['remainder']) ?>
+                    <?php endif; ?>
+                    <span class="text-xs opacity-75">(<?= fmt_datetime($lg['created_at']) ?>)</span>
+                </div>
+            <?php endif; ?>
+
             <div class="flex flex-wrap gap-2">
+                <?php if ($q['status'] === 'closed'): ?>
+                    <a href="admin.php?tab=questions&amp;settle=<?= $qid ?>#settle" class="<?= $btn ?> bg-sky-600 text-white">Input hasil</a>
+                <?php endif; ?>
                 <?php
                 $transitions = ['draft' => [['open', 'Buka', 'bg-emerald-600 text-white']],
                                 'open' => [['closed', 'Tutup', 'bg-amber-500 text-white']],
@@ -385,8 +500,24 @@ render_header('Panel Admin');
                 <?php endif; ?>
             </div>
 
+            <?php if ($q['status'] === 'open'): ?>
+                <p class="text-xs text-slate-500">Untuk input hasil, klik "Tutup" dulu.</p>
+            <?php endif; ?>
+            <?php if (in_array($q['status'], ['open', 'closed'], true)): ?>
+                <details <?= $failed_action === "question_void:$qid" ? 'open' : '' ?>>
+                    <summary class="text-sm text-red-600 underline cursor-pointer">Batalkan pertanyaan (void)</summary>
+                    <form method="post" action="admin.php?tab=questions" class="mt-2 space-y-2"
+                          onsubmit="return confirm('Batalkan pertanyaan ini? Semua taruhan dikembalikan dan tidak bisa diulang.')">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="action" value="question_void"><input type="hidden" name="id" value="<?= $qid ?>">
+                        <input name="reason" required maxlength="200" placeholder="Alasan, mis. race dibatalkan karena cuaca"
+                               value="<?= e($val('question_void', $qid, 'reason')) ?>" class="<?= $input ?>">
+                        <button class="<?= $btn ?> bg-red-600 text-white w-full">Batalkan & kembalikan semua taruhan</button>
+                    </form>
+                </details>
+            <?php endif; ?>
             <?php if (in_array($q['status'], ['draft', 'open', 'closed'], true)): ?>
-                <details <?= $is_failed ? 'open' : '' ?>>
+                <details <?= $is_failed && $failed_action !== "question_void:$qid" && $failed_action !== "question_settle:$qid" ? 'open' : '' ?>>
                     <summary class="text-sm text-slate-600 underline cursor-pointer">Edit</summary>
                     <div class="mt-3">
                     <?php if ($q['status'] === 'draft'):
