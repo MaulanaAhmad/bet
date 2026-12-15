@@ -39,6 +39,13 @@ function playerApp() {
         get otherQuestions() { return this.questions.filter(q => !this.isOpen(q)); },
 
         pts(n) { return Number(n).toLocaleString('id-ID'); },
+        signed(n) { return (n > 0 ? '+' : '') + this.pts(n); },
+        // Estimasi multiplier = total_pool / stake_opsi (masih bisa berubah sampai ditutup)
+        multiplier(q, o) {
+            if (!o.stake) return '–';
+            return '×' + (q.total_pool / o.stake).toLocaleString('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+        },
+        get myRank() { const r = this.leaderboard.find(x => x.id === this.me.id); return r ? r.rank : null; },
         countdown(q) {
             let s = Math.max(0, q.closes_ts - this.nowServer());
             const d = Math.floor(s / 86400); s %= 86400;
@@ -65,7 +72,7 @@ function playerApp() {
         },
 
         apply(data) {
-            for (const k of ['me', 'balance', 'server_ts', 'questions', 'bets']) this[k] = data[k];
+            for (const k of ['me', 'balance', 'server_ts', 'questions', 'bets', 'leaderboard', 'history']) this[k] = data[k];
             this.clockOffset = this.server_ts - Math.floor(Date.now() / 1000);
         },
         async refresh() {
@@ -143,14 +150,16 @@ function playerApp() {
         <div class="text-3xl font-bold tabular-nums" data-testid="balance">
             <span x-text="pts(balance)"><?= fmt_points($state['balance']) ?></span> poin
         </div>
-        <div class="text-xs opacity-80 mt-1">Poin virtual gratis, bukan uang asli.</div>
+        <div class="text-xs opacity-80 mt-1">
+            <span x-show="myRank">Peringkat <strong x-text="'#' + myRank"></strong> dari <span x-text="leaderboard.length"></span> · </span>Poin virtual gratis, bukan uang asli.
+        </div>
     </section>
 
-    <nav class="grid grid-cols-2 gap-1 bg-white rounded-xl p-1 shadow mt-4 sticky top-2 z-10">
-        <button @click="tab = 'questions'" :class="tab === 'questions' ? 'bg-slate-800 text-white' : 'text-slate-600'"
-                class="py-2 rounded-lg text-sm font-semibold">Pertanyaan</button>
-        <button @click="tab = 'bets'" :class="tab === 'bets' ? 'bg-slate-800 text-white' : 'text-slate-600'"
-                class="py-2 rounded-lg text-sm font-semibold">Taruhan saya (<span x-text="bets.length"></span>)</button>
+    <nav class="grid grid-cols-4 gap-1 bg-white rounded-xl p-1 shadow mt-4 sticky top-2 z-10">
+        <template x-for="[key, label] in [['questions', 'Pertanyaan'], ['bets', 'Taruhan'], ['rank', 'Peringkat'], ['history', 'Riwayat']]" :key="key">
+            <button @click="tab = key" :class="tab === key ? 'bg-slate-800 text-white' : 'text-slate-600'"
+                    class="py-2 rounded-lg text-xs sm:text-sm font-semibold" x-text="label"></button>
+        </template>
     </nav>
 
     <!-- ===================== Tab Pertanyaan -->
@@ -181,12 +190,18 @@ function playerApp() {
                                         Tebakanmu: <span x-text="pts(o.my_stake)"></span>
                                     </span>
                                 </span>
-                                <span class="text-sm text-slate-500 tabular-nums" x-text="pts(o.stake)"></span>
+                                <span class="text-right shrink-0">
+                                    <span class="block font-semibold text-emerald-700 tabular-nums" x-text="multiplier(q, o)" data-testid="mult"></span>
+                                    <span class="block text-xs text-slate-500 tabular-nums" x-text="pts(o.stake) + ' poin'"></span>
+                                </span>
                             </button>
                         </li>
                     </template>
                 </ul>
-                <div class="text-xs text-slate-400">Min. <span x-text="pts(q.min_bet)"></span> poin · tutup <span x-text="q.closes_at"></span> WIB</div>
+                <div class="text-xs text-slate-400">
+                    ×multiplier = perkiraan bayaran per 1 poin, masih bisa berubah sampai pertanyaan ditutup.<br>
+                    Min. <span x-text="pts(q.min_bet)"></span> poin · tutup <span x-text="q.closes_at"></span> WIB
+                </div>
             </article>
         </template>
 
@@ -225,6 +240,41 @@ function playerApp() {
                 </div>
                 <div class="text-sm mt-1"><span x-text="b.option_label"></span> · <strong x-text="pts(b.amount)"></strong> poin</div>
                 <div class="text-xs text-slate-400" x-text="b.created_at"></div>
+            </div>
+        </template>
+    </div>
+
+    <!-- ===================== Tab Peringkat -->
+    <div x-show="tab === 'rank'" x-cloak class="mt-4">
+        <div class="bg-white rounded-2xl shadow divide-y">
+            <template x-for="r in leaderboard" :key="r.id">
+                <div class="flex items-center gap-3 px-4 py-3" :class="r.id === me.id ? 'bg-emerald-50' : ''">
+                    <span class="w-8 text-center font-bold tabular-nums"
+                          :class="r.rank <= 3 ? 'text-amber-600' : 'text-slate-400'"
+                          x-text="r.rank <= 3 ? ['🥇', '🥈', '🥉'][r.rank - 1] : r.rank"></span>
+                    <span class="flex-1 font-medium" x-text="r.name + (r.id === me.id ? ' (kamu)' : '')"></span>
+                    <span class="tabular-nums font-semibold" x-text="pts(r.balance)"></span>
+                </div>
+            </template>
+            <p x-show="leaderboard.length === 0" class="p-4 text-sm text-slate-500 text-center">Belum ada pemain.</p>
+        </div>
+        <p class="text-xs text-slate-500 text-center mt-2">Berdasarkan saldo saat ini. Poin yang sedang dipasang belum dihitung sampai hasil keluar.</p>
+    </div>
+
+    <!-- ===================== Tab Riwayat poin -->
+    <div x-show="tab === 'history'" x-cloak class="mt-4 space-y-2">
+        <p x-show="history.length === 0" class="text-center text-sm text-slate-500 py-6">Belum ada riwayat.</p>
+        <template x-for="t in history" :key="t.id">
+            <div class="bg-white rounded-xl shadow p-3 flex justify-between gap-3">
+                <div class="min-w-0">
+                    <div class="text-sm font-medium" x-text="t.type_label"></div>
+                    <div x-show="t.desc && t.desc !== t.type_label" class="text-xs text-slate-500 break-words" x-text="t.desc"></div>
+                    <div class="text-xs text-slate-400" x-text="t.created_at"></div>
+                </div>
+                <div class="text-right shrink-0">
+                    <div class="font-semibold tabular-nums" :class="t.amount > 0 ? 'text-emerald-700' : 'text-red-600'" x-text="signed(t.amount)"></div>
+                    <div class="text-xs text-slate-400 tabular-nums">saldo <span x-text="pts(t.balance)"></span></div>
+                </div>
             </div>
         </template>
     </div>

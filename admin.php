@@ -4,6 +4,7 @@
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/admin_lib.php';
 require_once __DIR__ . '/settle_lib.php';
+require_once __DIR__ . '/bet_lib.php';
 require_once __DIR__ . '/layout.php';
 
 $me   = require_admin();
@@ -34,6 +35,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'player_pin':
                 reset_pin($id, $str('pin'));
                 $msg = 'PIN berhasil direset. Jangan lupa bagikan PIN baru ke pemainnya.';
+                $tab = 'players';
+                break;
+            case 'player_bonus':
+                $n = give_bonus((array) ($_POST['player_ids'] ?? []), $str('amount'), $str('note'), $me['id']);
+                $msg = "Bonus " . fmt_points((int) $str('amount')) . " poin diberikan ke $n pemain.";
+                $tab = 'players';
+                break;
+            case 'player_adjust':
+                $new_balance = adjust_points($id, $str('amount'), $str('note'), $me['id']);
+                $msg = 'Koreksi tercatat. Saldo sekarang ' . fmt_points($new_balance) . ' poin.';
                 $tab = 'players';
                 break;
             case 'runner_create':
@@ -200,8 +211,38 @@ render_header('Panel Admin');
         <div class="rounded-lg p-3 text-sm bg-red-50 text-red-700" role="alert"><?= e($error) ?></div>
     <?php endif; ?>
 
-<?php if ($tab === 'players'): $players = get_all_balances(); ?>
+<?php if ($tab === 'players'): $players = get_all_balances();
+    $history_id = (int) ($_GET['history'] ?? 0);
+    $history_player = null;
+    foreach ($players as $pp) { if ((int) $pp['id'] === $history_id) { $history_player = $pp; } }
+    $type_cls = ['initial' => 'bg-slate-100', 'bet' => 'bg-slate-100', 'payout' => 'bg-emerald-100 text-emerald-800',
+                 'refund' => 'bg-sky-100 text-sky-800', 'bonus' => 'bg-violet-100 text-violet-800', 'adjustment' => 'bg-amber-100 text-amber-800'];
+?>
     <!-- ================================================= PEMAIN -->
+    <?php if ($history_player): ?>
+        <section class="bg-white rounded-2xl shadow p-4 ring-2 ring-sky-400" id="history">
+            <div class="flex justify-between items-center mb-2">
+                <h2 class="font-semibold">Riwayat poin: <?= e($history_player['name']) ?></h2>
+                <a href="admin.php?tab=players" class="text-sm underline">Tutup</a>
+            </div>
+            <p class="text-sm mb-2">Saldo sekarang: <strong><?= fmt_points((int) $history_player['balance']) ?> poin</strong></p>
+            <div class="divide-y text-sm">
+                <?php foreach (point_history($history_id) as $t): ?>
+                    <div class="py-2 flex justify-between gap-3">
+                        <div class="min-w-0">
+                            <span class="text-xs rounded px-1.5 py-0.5 <?= $type_cls[$t['type']] ?? '' ?>"><?= e($t['type_label']) ?></span>
+                            <?php if ($t['desc'] !== $t['type_label']): ?><span class="text-slate-600 break-words"><?= e($t['desc']) ?></span><?php endif; ?>
+                            <div class="text-xs text-slate-400"><?= e($t['created_at']) ?></div>
+                        </div>
+                        <div class="text-right shrink-0 tabular-nums">
+                            <div class="font-semibold <?= $t['amount'] > 0 ? 'text-emerald-700' : 'text-red-600' ?>"><?= ($t['amount'] > 0 ? '+' : '') . fmt_points($t['amount']) ?></div>
+                            <div class="text-xs text-slate-400">saldo <?= fmt_points($t['balance']) ?></div>
+                        </div>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+        </section>
+    <?php endif; ?>
     <section class="bg-white rounded-2xl shadow p-4">
         <h2 class="font-semibold mb-3">Tambah pemain</h2>
         <form method="post" action="admin.php?tab=players" class="grid grid-cols-[1fr_6rem] gap-2 items-end">
@@ -214,6 +255,37 @@ render_header('Panel Admin');
             <button class="<?= $btn ?> bg-emerald-600 text-white col-span-2 py-3">Tambah (saldo awal <?= fmt_points(INITIAL_POINTS) ?> poin)</button>
         </form>
     </section>
+
+    <details class="bg-white rounded-2xl shadow p-4" <?= $failed_action === 'player_bonus:0' ? 'open' : '' ?>>
+        <summary class="font-semibold cursor-pointer">🎁 Beri bonus poin</summary>
+        <?php $chosen_ids = array_map('intval', (array) ($failed_action === 'player_bonus:0' ? ($old['player_ids'] ?? []) : [])); ?>
+        <form method="post" action="admin.php?tab=players" class="mt-3 space-y-3" x-data>
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="player_bonus">
+            <div class="flex justify-between text-sm">
+                <span class="font-medium">Penerima</span>
+                <span class="space-x-3">
+                    <button type="button" class="underline text-emerald-700" @click="$root.querySelectorAll('input[name=\'player_ids[]\']').forEach(c => c.checked = true)">Pilih semua</button>
+                    <button type="button" class="underline text-slate-500" @click="$root.querySelectorAll('input[name=\'player_ids[]\']').forEach(c => c.checked = false)">Kosongkan</button>
+                </span>
+            </div>
+            <div class="grid grid-cols-2 gap-2 max-h-64 overflow-y-auto">
+                <?php foreach ($players as $p): ?>
+                    <label class="flex items-center gap-2 rounded-lg border border-slate-200 px-2 py-2 text-sm">
+                        <input type="checkbox" name="player_ids[]" value="<?= (int) $p['id'] ?>" <?= in_array((int) $p['id'], $chosen_ids, true) ? 'checked' : '' ?> class="w-4 h-4 accent-violet-600">
+                        <span class="truncate"><?= e($p['name']) ?><?= $p['is_admin'] ? ' (admin)' : '' ?></span>
+                    </label>
+                <?php endforeach; ?>
+            </div>
+            <div class="grid grid-cols-[7rem_1fr] gap-2">
+                <label><span class="text-sm">Nominal</span>
+                    <input name="amount" required inputmode="numeric" pattern="\d+" placeholder="10000" value="<?= e($val('player_bonus', 0, 'amount')) ?>" class="<?= $input ?>"></label>
+                <label><span class="text-sm">Catatan (wajib)</span>
+                    <input name="note" required maxlength="200" placeholder="Bonus hadir di garis finish" value="<?= e($val('player_bonus', 0, 'note')) ?>" class="<?= $input ?>"></label>
+            </div>
+            <button class="<?= $btn ?> bg-violet-600 text-white w-full py-3">Beri bonus</button>
+        </form>
+    </details>
 
     <section class="bg-white rounded-2xl shadow divide-y">
         <h2 class="font-semibold p-4">Daftar pemain (<?= count($players) ?>)</h2>
@@ -241,6 +313,16 @@ render_header('Panel Admin');
                         <button class="<?= $btn ?> bg-slate-200">Reset PIN</button>
                     </form>
                 </div>
+                <form method="post" action="admin.php?tab=players" class="grid grid-cols-[6rem_1fr_auto] gap-2 items-end mt-3">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="player_adjust"><input type="hidden" name="id" value="<?= $pid ?>">
+                    <label><span class="text-xs text-slate-500">Koreksi (±)</span>
+                        <input name="amount" required inputmode="text" pattern="-?\d+" placeholder="-5000" value="<?= e($val('player_adjust', $pid, 'amount')) ?>" class="<?= $input ?>"></label>
+                    <label><span class="text-xs text-slate-500">Catatan (wajib)</span>
+                        <input name="note" required maxlength="200" placeholder="Alasan koreksi" value="<?= e($val('player_adjust', $pid, 'note')) ?>" class="<?= $input ?>"></label>
+                    <button class="<?= $btn ?> bg-amber-500 text-white">Simpan</button>
+                </form>
+                <a href="admin.php?tab=players&amp;history=<?= $pid ?>#history" class="inline-block mt-3 text-sm underline text-sky-700">Lihat riwayat poin →</a>
             </details>
         <?php endforeach; ?>
     </section>

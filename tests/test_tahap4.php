@@ -132,8 +132,12 @@ $mine   = array_column($qq['options'], 'my_stake', 'label');
 check('total pool & total per opsi benar', $qq['total_pool'] === 242000
     && $stakes === ['A' => 171000, 'B' => 70000, 'C' => 1000]);
 check('my_stake hanya milik P1 (A 31.000, B 0, C 1.000)', $mine === ['A' => 31000, 'B' => 0, 'C' => 1000]);
-$json = json_encode(player_state(['id' => $p1, 'name' => 'P1', 'is_admin' => 0]));
-check('data pemain tidak berisi nama/ID pemain lain', !str_contains($json, '"P2"') && !str_contains($json, '"player_id"'));
+$ps = player_state(['id' => $p1, 'name' => 'P1', 'is_admin' => 0]);
+$json = json_encode(['questions' => $ps['questions'], 'bets' => $ps['bets']]);
+check('data pertanyaan & taruhan tidak berisi nama/ID pemain lain', !str_contains($json, '"P2"') && !str_contains($json, '"player_id"'));
+$lb_keys = array_unique(array_merge(...array_map('array_keys', $ps['leaderboard'] ?? [[]])));
+sort($lb_keys);
+check('leaderboard hanya berisi peringkat/nama/saldo, tanpa data taruhan', $lb_keys === ['balance', 'id', 'name', 'rank']);
 $bets = my_bets($p1);
 check('taruhan saya: 3 taruhan, status "menunggu", terbaru dulu',
     count($bets) === 3 && array_unique(array_column($bets, 'status')) === ['menunggu'] && $bets[0]['option_label'] === 'C');

@@ -181,5 +181,70 @@ function player_state(array $me): array
         'server_ts' => time(),
         'questions' => player_questions($me['id']),
         'bets'      => my_bets($me['id']),
+        'leaderboard' => leaderboard(),
+        'history'   => point_history($me['id']),
     ];
+}
+
+/**
+ * Leaderboard: pemain biasa (admin tidak ikut), urut saldo terbesar.
+ * Peringkat sama untuk saldo sama (1, 2, 2, 4).
+ */
+function leaderboard(): array
+{
+    $rows = db()->query(
+        'SELECT p.id, p.name, COALESCE(SUM(t.amount), 0) AS balance
+         FROM players p LEFT JOIN point_transactions t ON t.player_id = p.id
+         WHERE p.is_admin = 0
+         GROUP BY p.id
+         ORDER BY balance DESC, p.name COLLATE NOCASE'
+    )->fetchAll();
+    $out = [];
+    $rank = 0;
+    $prev = null;
+    foreach ($rows as $i => $r) {
+        $balance = (int) $r['balance'];
+        if ($balance !== $prev) {
+            $rank = $i + 1;
+            $prev = $balance;
+        }
+        $out[] = ['rank' => $rank, 'id' => (int) $r['id'], 'name' => $r['name'], 'balance' => $balance];
+    }
+    return $out;
+}
+
+/** Riwayat poin satu pemain dari ledger, terbaru dulu, dengan saldo setelah tiap transaksi. */
+function point_history(int $player_id): array
+{
+    $stmt = db()->prepare(
+        'SELECT t.id, t.amount, t.type, t.note, t.created_at, q.title AS question_title, o.label AS option_label
+         FROM point_transactions t
+         LEFT JOIN questions q ON q.id = t.ref_question_id
+         LEFT JOIN bets b ON b.id = t.ref_bet_id
+         LEFT JOIN options o ON o.id = b.option_id
+         WHERE t.player_id = ?
+         ORDER BY t.id'
+    );
+    $stmt->execute([$player_id]);
+    $labels = ['initial' => 'Saldo awal', 'bet' => 'Tebakan', 'payout' => 'Menang', 'refund' => 'Dikembalikan',
+               'bonus' => 'Bonus', 'adjustment' => 'Koreksi'];
+    $running = 0;
+    $out = [];
+    foreach ($stmt as $t) {
+        $running += (int) $t['amount'];
+        // Keterangan: catatan transaksi; untuk tebakan pakai judul pertanyaan + pilihan.
+        $desc = $t['type'] === 'bet'
+            ? trim(($t['question_title'] ?? '') . ' → ' . ($t['option_label'] ?? ''))
+            : ($t['note'] ?? '');
+        $out[] = [
+            'id'         => (int) $t['id'],
+            'type'       => $t['type'],
+            'type_label' => $labels[$t['type']] ?? $t['type'],
+            'amount'     => (int) $t['amount'],
+            'desc'       => $desc,
+            'balance'    => $running,
+            'created_at' => fmt_datetime($t['created_at']),
+        ];
+    }
+    return array_reverse($out);
 }

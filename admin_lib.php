@@ -425,3 +425,68 @@ function build_template(string $kind, array $p): array
     }
     throw new AppError('Template tidak dikenal.');
 }
+
+// ================================================================ Bonus & koreksi poin
+
+function valid_note(string $note): string
+{
+    $note = trim(preg_replace('/\s+/u', ' ', $note));
+    if ($note === '') {
+        throw new AppError('Catatan wajib diisi.');
+    }
+    if (mb_strlen($note) > 200) {
+        throw new AppError('Catatan maksimal 200 karakter.');
+    }
+    return $note;
+}
+
+/** Nominal bulat dari input form. $allow_negative untuk koreksi. */
+function valid_points($raw, bool $allow_negative): int
+{
+    $raw = is_string($raw) ? trim($raw) : $raw;
+    if (is_int($raw)) {
+        $n = $raw;
+    } elseif (is_string($raw) && preg_match($allow_negative ? '/^[+-]?\d{1,9}$/' : '/^\d{1,9}$/', $raw)) {
+        $n = (int) $raw;
+    } else {
+        throw new AppError($allow_negative ? 'Nominal harus bilangan bulat (boleh minus).' : 'Nominal harus bilangan bulat positif.');
+    }
+    if ($n === 0 || (!$allow_negative && $n < 0)) {
+        throw new AppError($allow_negative ? 'Nominal koreksi tidak boleh 0.' : 'Nominal bonus harus lebih dari 0.');
+    }
+    return $n;
+}
+
+/** Bonus (positif) ke satu atau banyak pemain sekaligus, dalam satu DB transaction. */
+function give_bonus(array $player_ids, $amount_raw, string $note, int $admin_id): int
+{
+    $amount = valid_points($amount_raw, false);
+    $note   = valid_note($note);
+    $ids    = array_values(array_unique(array_filter(array_map('intval', $player_ids))));
+    if (!$ids) {
+        throw new AppError('Pilih minimal satu pemain.');
+    }
+    return db_tx_immediate(function (PDO $pdo) use ($ids, $amount, $note, $admin_id) {
+        foreach ($ids as $pid) {
+            find_or_fail($pdo, 'players', $pid, 'Pemain');
+            add_transaction($pdo, $pid, $amount, 'bonus', $note, null, null, $admin_id);
+        }
+        return count($ids);
+    });
+}
+
+/** Koreksi (positif/negatif) ke satu pemain. Ditolak kalau membuat saldo minus. */
+function adjust_points(int $player_id, $amount_raw, string $note, int $admin_id): int
+{
+    $amount = valid_points($amount_raw, true);
+    $note   = valid_note($note);
+    return db_tx_immediate(function (PDO $pdo) use ($player_id, $amount, $note, $admin_id) {
+        find_or_fail($pdo, 'players', $player_id, 'Pemain');
+        $balance = get_balance($player_id, $pdo);
+        if ($balance + $amount < 0) {
+            throw new AppError('Koreksi ditolak: saldo akan jadi minus (saldo sekarang ' . fmt_points($balance) . ' poin).');
+        }
+        add_transaction($pdo, $player_id, $amount, 'adjustment', $note, null, null, $admin_id);
+        return $balance + $amount;
+    });
+}
