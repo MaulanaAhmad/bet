@@ -8,7 +8,7 @@ require_once __DIR__ . '/bet_lib.php';
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 
-function json_out(array $data, int $code = 200): never
+function json_out(array $data, int $code = 200): void
 {
     http_response_code($code);
     echo json_encode($data, JSON_UNESCAPED_UNICODE);

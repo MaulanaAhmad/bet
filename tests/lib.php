@@ -96,7 +96,7 @@ function post_with_csrf(string $jar, string $page, array $data): array
     return http('POST', $page, $jar, $data);
 }
 
-function finish_tests(): never
+function finish_tests(): void
 {
     global $SERVER, $TMP, $PASS, $FAIL;
     if ($SERVER) {
