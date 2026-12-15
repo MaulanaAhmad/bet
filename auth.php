@@ -165,7 +165,7 @@ function attempt_login(string $name, string $pin): ?string
     $key  = mb_strtolower($name, 'UTF-8');
 
     if ($name === '' || $pin === '') {
-        return 'Pilih nama dan isi PIN.';
+        return 'Isi nama dan PIN.';
     }
 
     $wait = login_lock_remaining($pdo, $key);

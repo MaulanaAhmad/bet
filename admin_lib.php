@@ -426,7 +426,7 @@ function build_template(string $kind, array $p): array
     throw new AppError('Template tidak dikenal.');
 }
 
-// ================================================================ Bonus & koreksi poin
+// ================================================================ Koreksi poin
 
 function valid_note(string $note): string
 {
@@ -455,24 +455,6 @@ function valid_points($raw, bool $allow_negative): int
         throw new AppError($allow_negative ? 'Nominal koreksi tidak boleh 0.' : 'Nominal bonus harus lebih dari 0.');
     }
     return $n;
-}
-
-/** Bonus (positif) ke satu atau banyak pemain sekaligus, dalam satu DB transaction. */
-function give_bonus(array $player_ids, $amount_raw, string $note, int $admin_id): int
-{
-    $amount = valid_points($amount_raw, false);
-    $note   = valid_note($note);
-    $ids    = array_values(array_unique(array_filter(array_map('intval', $player_ids))));
-    if (!$ids) {
-        throw new AppError('Pilih minimal satu pemain.');
-    }
-    return db_tx_immediate(function (PDO $pdo) use ($ids, $amount, $note, $admin_id) {
-        foreach ($ids as $pid) {
-            find_or_fail($pdo, 'players', $pid, 'Pemain');
-            add_transaction($pdo, $pid, $amount, 'bonus', $note, null, null, $admin_id);
-        }
-        return count($ids);
-    });
 }
 
 /** Koreksi (positif/negatif) ke satu pemain. Ditolak kalau membuat saldo minus. */

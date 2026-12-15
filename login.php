@@ -20,9 +20,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// Dropdown berisi semua akun (termasuk admin), urut nama.
-$names = db()->query('SELECT name FROM players ORDER BY name COLLATE NOCASE')->fetchAll(PDO::FETCH_COLUMN);
-
 render_header('Masuk');
 ?>
 <main class="max-w-sm mx-auto px-4 pt-16">
@@ -38,13 +35,9 @@ render_header('Masuk');
 
         <label class="block">
             <span class="text-sm font-medium">Nama</span>
-            <select name="name" required
-                    class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-3 text-base bg-white">
-                <option value="">— pilih nama —</option>
-                <?php foreach ($names as $n): ?>
-                    <option value="<?= e($n) ?>" <?= strcasecmp($n, $selected) === 0 ? 'selected' : '' ?>><?= e($n) ?></option>
-                <?php endforeach; ?>
-            </select>
+            <input type="text" name="name" required maxlength="50" value="<?= e($selected) ?>"
+                   autocomplete="username" autocapitalize="words" placeholder="Nama kamu"
+                   class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-3 text-base">
         </label>
 
         <label class="block">

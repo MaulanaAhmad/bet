@@ -13,22 +13,13 @@ $b = create_player('Beni', '2222');
 $c = create_player('Caca', '3333');
 $d = create_player('Dedi', '4444');
 
-echo "A. Bonus (banyak pemain sekaligus)\n";
-$n = give_bonus([$a, $b, $b], '5000', 'Bonus hadir di garis finish', 1);
-check('bonus ke 2 pemain (id ganda diabaikan)', $n === 2 && get_balance($a) === 105000 && get_balance($b) === 105000);
-$tx = $pdo->query("SELECT * FROM point_transactions WHERE type = 'bonus' AND player_id = $a")->fetch();
-check('tercatat type bonus, catatan & created_by admin', $tx['note'] === 'Bonus hadir di garis finish' && (int) $tx['created_by'] === 1);
-give_bonus([1], 20000, 'Modal admin ikut main', 1);
-check('admin bisa diberi bonus untuk ikut bertaruh', get_balance(1) === 20000);
-expect_error('bonus tanpa catatan ditolak', fn() => give_bonus([$a], 1000, '  ', 1), 'Catatan wajib');
-expect_error('bonus tanpa penerima ditolak', fn() => give_bonus([], 1000, 'x', 1), 'minimal satu');
-expect_error('bonus negatif ditolak', fn() => give_bonus([$a], '-1000', 'x', 1), 'positif');
-expect_error('bonus 0 ditolak', fn() => give_bonus([$a], '0', 'x', 1), 'lebih dari 0');
-expect_error('bonus "10.5" ditolak (bukan dibaca 105)', fn() => give_bonus([$a], '10.5', 'x', 1), 'bulat');
-$cnt = (int) $pdo->query("SELECT COUNT(*) FROM point_transactions WHERE type = 'bonus'")->fetchColumn();
-expect_error('bonus ke pemain fiktif ditolak...', fn() => give_bonus([$c, 9999], 1000, 'x', 1), 'tidak ditemukan');
-check('... dan TIDAK ada yang terlanjur dapat (atomik)',
-    (int) $pdo->query("SELECT COUNT(*) FROM point_transactions WHERE type = 'bonus'")->fetchColumn() === $cnt && get_balance($c) === 100000);
+echo "A. Bonus sudah dihapus\n";
+check('fungsi give_bonus tidak ada lagi', !function_exists('give_bonus'));
+// Saldo awal untuk tes berikutnya dibuat lewat koreksi (pengganti bonus)
+adjust_points($a, 5000, 'Koreksi tes', 1);
+adjust_points($b, 5000, 'Koreksi tes', 1);
+adjust_points(1, 20000, 'Modal admin ikut main', 1);
+check('admin bisa diberi poin lewat koreksi untuk ikut bertaruh', get_balance(1) === 20000);
 
 echo "B. Koreksi (adjustment)\n";
 check('koreksi negatif: saldo baru dikembalikan', adjust_points($c, '-30000', 'Salah settle pertanyaan X', 1) === 70000);
@@ -60,8 +51,8 @@ set_question_status($q, 'closed');
 settle_question($q, [(int) $opts[0]], 1);
 $h = point_history($a);
 check('riwayat Ani: 4 transaksi, terbaru dulu', count($h) === 4 && $h[0]['type'] === 'payout' && end($h)['type'] === 'initial');
-check('label Indonesia: Menang / Tebakan / Bonus / Saldo awal',
-    array_column($h, 'type_label') === ['Menang', 'Tebakan', 'Bonus', 'Saldo awal']);
+check('label Indonesia: Menang / Tebakan / Koreksi / Saldo awal',
+    array_column($h, 'type_label') === ['Menang', 'Tebakan', 'Koreksi', 'Saldo awal']);
 check('keterangan tebakan = judul → pilihan', $h[1]['desc'] === 'Siapa finish pertama? → Andi');
 check('keterangan menang = catatan payout', $h[0]['desc'] === 'Menang: Siapa finish pertama?');
 check('saldo berjalan: 100.000 → 105.000 → 95.000 → 135.000',
@@ -78,21 +69,18 @@ echo "F. Lewat web\n";
 start_server();
 web_login('admin', 'Admin', '1234');
 web_login('beni', 'Beni', '2222');
-$r = post_with_csrf('admin', '/admin.php?tab=players', ['action' => 'player_bonus', 'player_ids' => [$c, $d], 'amount' => '2500', 'note' => 'Bonus foto bareng']);
-check('bonus massal lewat form -> redirect', $r['code'] === 302);
 $r = http('GET', '/admin.php?tab=players', 'admin');
-check('pesan "Bonus 2.500 poin diberikan ke 2 pemain"', str_contains($r['body'], 'Bonus 2.500 poin diberikan ke 2 pemain'));
-$r = post_with_csrf('admin', '/admin.php?tab=players', ['action' => 'player_bonus', 'player_ids' => [$c], 'amount' => '1000', 'note' => '']);
-check('bonus tanpa catatan lewat form -> 422, pilihan pemain tetap tercentang',
-    $r['code'] === 422 && str_contains($r['body'], 'Catatan wajib') && str_contains($r['body'], 'value="' . $c . '" checked'));
+check('form bonus tidak tampil lagi di admin', !str_contains($r['body'], 'Beri bonus') && !str_contains($r['body'], 'player_bonus'));
+$r = post_with_csrf('admin', '/admin.php?tab=players', ['action' => 'player_bonus', 'player_ids' => [$c], 'amount' => '1000', 'note' => 'x']);
+check('aksi bonus lewat POST ditolak (aksi tidak dikenal)', $r['code'] === 422 && str_contains($r['body'], 'Aksi tidak dikenal'));
 $r = post_with_csrf('admin', '/admin.php?tab=players', ['action' => 'player_adjust', 'id' => $d, 'amount' => '-999999', 'note' => 'x']);
 check('koreksi bikin minus lewat form -> 422', $r['code'] === 422 && str_contains($r['body'], 'saldo akan jadi minus'));
 $r = http('GET', "/admin.php?tab=players&history=$a", 'admin');
 check('admin melihat riwayat poin Ani', str_contains($r['body'], 'Riwayat poin: Ani') && str_contains($r['body'], 'Menang: Siapa finish pertama?'));
 check('halaman admin tanpa PHP warning', !preg_match('/(Warning|Notice|Deprecated|Fatal error)(<\/b>)?: /', $r['body']));
-$r = http('POST', '/admin.php', 'beni', ['action' => 'player_bonus', 'player_ids' => [$b], 'amount' => '999999', 'note' => 'curang',
+$r = http('POST', '/admin.php', 'beni', ['action' => 'player_adjust', 'id' => $b, 'amount' => '999999', 'note' => 'curang',
                                          'csrf' => csrf_of(http('GET', '/index.php', 'beni')['body'])]);
-check('pemain biasa memberi bonus ke diri sendiri -> 403', $r['code'] === 403 && get_balance($b) === 75000);
+check('pemain biasa memberi koreksi ke diri sendiri -> 403', $r['code'] === 403 && get_balance($b) === 75000);
 $st = json_decode(http('GET', '/api.php?action=state', 'beni')['body'], true);
 check('API state pemain berisi leaderboard (tanpa admin) & riwayat sendiri',
     count($st['leaderboard']) === 4 && count($st['history']) === 3 && !in_array('Admin', array_column($st['leaderboard'], 'name'), true));

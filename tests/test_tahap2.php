@@ -90,11 +90,11 @@ check('admin.php -> redirect ke login.php', $r['code'] === 302 && $r['loc'] === 
 echo "2. Halaman login\n";
 $r = http('GET', '/login.php', 'fresh'); // browser baru, belum punya cookie
 check('login.php 200', $r['code'] === 200);
-check('dropdown berisi Admin, Budi, Citra',
-    str_contains($r['body'], '<option value="Admin"') && str_contains($r['body'], '<option value="Budi"')
-    && str_contains($r['body'], '<option value="Citra"'));
-check('nama berbahaya di-escape (tidak ada <script> mentah)',
-    !str_contains($r['body'], '<script>alert(1)</script>') && str_contains($r['body'], '&lt;script&gt;'));
+check('login pakai kotak teks nama (bukan dropdown)', str_contains($r['body'], 'type="text" name="name"') && !str_contains($r['body'], '<select'));
+check('halaman login tidak menampilkan nama pemain mana pun',
+    !str_contains($r['body'], 'Budi') && !str_contains($r['body'], 'Citra') && !str_contains($r['body'], 'alert(1)'));
+$x = http('POST', '/login.php', 'fresh', ['csrf' => csrf_of($r['body']), 'name' => '"><script>alert(1)</script>', 'pin' => '0000']);
+check('isian nama berbahaya dikembalikan ter-escape', !str_contains($x['body'], '<script>alert(1)</script>') && str_contains($x['body'], '&lt;script&gt;'));
 check('ada token CSRF', strlen(csrf_of($r['body'])) === 64);
 check('cookie session: HttpOnly', (bool) preg_match('/Set-Cookie: BETSESS=.*HttpOnly/i', $r['head']));
 check('cookie session: SameSite=Lax', (bool) preg_match('/Set-Cookie: BETSESS=.*SameSite=Lax/i', $r['head']));

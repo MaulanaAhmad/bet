@@ -37,11 +37,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $msg = 'PIN berhasil direset. Jangan lupa bagikan PIN baru ke pemainnya.';
                 $tab = 'players';
                 break;
-            case 'player_bonus':
-                $n = give_bonus((array) ($_POST['player_ids'] ?? []), $str('amount'), $str('note'), $me['id']);
-                $msg = "Bonus " . fmt_points((int) $str('amount')) . " poin diberikan ke $n pemain.";
-                $tab = 'players';
-                break;
             case 'player_adjust':
                 $new_balance = adjust_points($id, $str('amount'), $str('note'), $me['id']);
                 $msg = 'Koreksi tercatat. Saldo sekarang ' . fmt_points($new_balance) . ' poin.';
@@ -167,12 +162,7 @@ function question_form(array $v, string $action, int $id, array $runners, string
                     <div class="flex gap-2">
                         <input name="options[<?= $i ?>][label]" value="<?= e($o['label']) ?>" placeholder="Label opsi"
                                maxlength="100" class="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-base">
-                        <select name="options[<?= $i ?>][runner_id]" class="w-28 rounded-lg border border-slate-300 px-1 py-2 text-sm bg-white">
-                            <option value="">tanpa pelari</option>
-                            <?php foreach ($runners as $r): ?>
-                                <option value="<?= $r['id'] ?>" <?= (string) $o['runner_id'] === (string) $r['id'] ? 'selected' : '' ?>><?= e($r['name']) ?></option>
-                            <?php endforeach; ?>
-                        </select>
+                        <input type="hidden" name="options[<?= $i ?>][runner_id]" value="<?= e((string) ($o['runner_id'] ?? '')) ?>">
                     </div>
                 <?php endforeach; ?>
                 <template x-for="i in extra" :key="i">
@@ -255,37 +245,6 @@ render_header('Panel Admin');
             <button class="<?= $btn ?> bg-emerald-600 text-white col-span-2 py-3">Tambah (saldo awal <?= fmt_points(INITIAL_POINTS) ?> poin)</button>
         </form>
     </section>
-
-    <details class="bg-white rounded-2xl shadow p-4" <?= $failed_action === 'player_bonus:0' ? 'open' : '' ?>>
-        <summary class="font-semibold cursor-pointer">🎁 Beri bonus poin</summary>
-        <?php $chosen_ids = array_map('intval', (array) ($failed_action === 'player_bonus:0' ? ($old['player_ids'] ?? []) : [])); ?>
-        <form method="post" action="admin.php?tab=players" class="mt-3 space-y-3" x-data>
-            <?= csrf_field() ?>
-            <input type="hidden" name="action" value="player_bonus">
-            <div class="flex justify-between text-sm">
-                <span class="font-medium">Penerima</span>
-                <span class="space-x-3">
-                    <button type="button" class="underline text-emerald-700" @click="$root.querySelectorAll('input[name=\'player_ids[]\']').forEach(c => c.checked = true)">Pilih semua</button>
-                    <button type="button" class="underline text-slate-500" @click="$root.querySelectorAll('input[name=\'player_ids[]\']').forEach(c => c.checked = false)">Kosongkan</button>
-                </span>
-            </div>
-            <div class="grid grid-cols-2 gap-2 max-h-64 overflow-y-auto">
-                <?php foreach ($players as $p): ?>
-                    <label class="flex items-center gap-2 rounded-lg border border-slate-200 px-2 py-2 text-sm">
-                        <input type="checkbox" name="player_ids[]" value="<?= (int) $p['id'] ?>" <?= in_array((int) $p['id'], $chosen_ids, true) ? 'checked' : '' ?> class="w-4 h-4 accent-violet-600">
-                        <span class="truncate"><?= e($p['name']) ?><?= $p['is_admin'] ? ' (admin)' : '' ?></span>
-                    </label>
-                <?php endforeach; ?>
-            </div>
-            <div class="grid grid-cols-[7rem_1fr] gap-2">
-                <label><span class="text-sm">Nominal</span>
-                    <input name="amount" required inputmode="numeric" pattern="\d+" placeholder="10000" value="<?= e($val('player_bonus', 0, 'amount')) ?>" class="<?= $input ?>"></label>
-                <label><span class="text-sm">Catatan (wajib)</span>
-                    <input name="note" required maxlength="200" placeholder="Bonus hadir di garis finish" value="<?= e($val('player_bonus', 0, 'note')) ?>" class="<?= $input ?>"></label>
-            </div>
-            <button class="<?= $btn ?> bg-violet-600 text-white w-full py-3">Beri bonus</button>
-        </form>
-    </details>
 
     <section class="bg-white rounded-2xl shadow divide-y">
         <h2 class="font-semibold p-4">Daftar pemain (<?= count($players) ?>)</h2>
